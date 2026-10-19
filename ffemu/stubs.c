@@ -251,7 +251,10 @@ static const struct emu_named interface_names[] = {
     { "jc", FINTF_JC }, { "shugart", FINTF_SHUGART },
     { "ibmpc", FINTF_IBMPC }, { "ibmpc-hdout", FINTF_IBMPC_HDOUT },
     { "jppc", FINTF_JPPC }, { "jppc-hdout", FINTF_JPPC_HDOUT },
-    { "akai-s950", FINTF_JPPC_HDOUT }, { "amiga", FINTF_AMIGA }
+    { "akai-s950", FINTF_JPPC_HDOUT }, { "amiga", FINTF_AMIGA },
+#if TARGET == TARGET_multi
+    { "auto", FINTF_AUTO }, { "apple2", FINTF_APPLE2 }
+#endif
 };
 static const struct emu_named host_names[] = {
     { "acorn", HOST_acorn }, { "akai", HOST_akai }, { "casio", HOST_casio },
@@ -1098,13 +1101,14 @@ bool_t floppy_handle(void)
     return rc;
 }
 
-void emu_fdd_status(unsigned int *cyl, unsigned int *side, int *sel,
-                    const char **name)
+void emu_fdd_status(int *apple2, unsigned int *cyl, unsigned int *side,
+                    int *sel, const char **name)
 {
     struct track_info ti;
 
     /* From another thread, which may see a mount half done. */
     floppy_get_track(&ti);
+    *apple2 = apple2_mode;
     *cyl = ti.cyl;
     *side = ti.side;
     *sel = ti.sel;
@@ -1130,6 +1134,8 @@ const char *emu_fw_target(void)
 {
 #if TARGET == TARGET_apple2
     return "Apple2";
+#elif TARGET == TARGET_multi
+    return "Multi";
 #else
     return "Shugart";
 #endif
