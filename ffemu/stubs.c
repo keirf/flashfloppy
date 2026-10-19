@@ -334,6 +334,9 @@ static const struct emu_named notify_flags[] = {
 #define STRING { .kind = EMU_KIND_string }
 static const struct emu_option_info info[OPT_nr] = {
     [OPT_interface] = NAMED(interface_names),
+#if TARGET == TARGET_multi
+    [OPT_apple2_fw307_wiring_support] = YES_NO,
+#endif
     [OPT_host] = NAMED(host_names),
     [OPT_pin02] = NAMED(pin_names),
     [OPT_pin34] = NAMED(pin_names),

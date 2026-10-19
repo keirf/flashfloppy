@@ -2,6 +2,8 @@
 7-segment banner, and in Apple2 mode the image's track on the displays as the
 host steps the head, and the write mark."""
 
+import os
+import tempfile
 import unittest
 
 import ffemu_run as fr
@@ -99,6 +101,28 @@ class Detection(fr.Case, unittest.TestCase):
             files={"FF.CFG": "interface = jc\n"})
         self.assertWaits(r, 3)
         self.assertEqual(r.flash().get("interface"), "jc", r.report())
+
+    def test_flashfloppy_only(self):
+        self.check_banner(
+            "apple2", "Apple2 on", "77 40 5b",
+            flash=["apple2-fw307-wiring-support = no"])
+
+    def test_wiring_support_change_resets(self):
+        with tempfile.TemporaryDirectory(prefix="ffemu-test-state-") as state:
+            r = fr.run(
+                "ffemu-multi",
+                ["sleep 6000", "wait 10000 log Apple2 on", "flash"],
+                settings=["fdd-type = apple2"],
+                flash=["apple2-fw307-wiring-support = yes"],
+                files={"FF.CFG": "apple2-fw307-wiring-support = no\n"},
+                state=state)
+            with open(os.path.join(
+                    state, "ffemu-multi", "console.log"), encoding="utf-8") as f:
+                console = f.read()
+        self.assertWaits(r, 1)
+        self.assertIn("Firmware reset", console)
+        self.assertEqual(
+            r.flash().get("apple2-fw307-wiring-support"), "no", r.report())
 
 
 class Apple2Mode(fr.Case, unittest.TestCase):

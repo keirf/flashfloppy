@@ -197,6 +197,10 @@ void board_init(void)
 
     /* PB0,4,9 (floppy inputs). */
     pb_skip = 0x0211;
+#if TARGET == TARGET_multi
+    /* Combined Apple2 wiring needs an idle-high alternative PH1 input. */
+    pb_skip &= ~(1<<4);
+#endif
 
     /* Pull down PA11 (USB_DM) and PA12 (USB_DP). */
     pa_skip |= 0x1800;

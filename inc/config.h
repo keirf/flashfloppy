@@ -177,6 +177,9 @@ struct packed ff_cfg {
 #define SHOWEXT_yes  1
 #define SHOWEXT_auto 2
     uint8_t show_filename_ext;
+#if TARGET == TARGET_multi
+    bool_t apple2_fw307_wiring_support;
+#endif
 };
 
 extern struct ff_cfg ff_cfg;
