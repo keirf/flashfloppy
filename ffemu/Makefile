@@ -175,7 +175,8 @@ $(OUT)/fw/floppy.o: $(ROOT)/src/floppy.c
 	$(Q)$(CC) $(FW_CFLAGS) -c $< -o $@
 	$(Q)$(OBJCOPY) --redefine-sym floppy_handle=fw_floppy_handle \
 	    --redefine-sym floppy_insert=fw_floppy_insert \
-	    --redefine-sym floppy_cancel=fw_floppy_cancel $@
+	    --redefine-sym floppy_cancel=fw_floppy_cancel \
+	    --redefine-sym floppy_detect_interface=fw_floppy_detect_interface $@
 
 $(OUT)/emu/%.o: $(EMU)/%.c
 	@echo CC ffemu/$*.c

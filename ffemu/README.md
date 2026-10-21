@@ -311,13 +311,7 @@ The write signal comes with no data, which ffemu does not emulate: the firmware
 shows a write in progress on its display as the device does, and the write
 brings nothing to the image.
 
-In `ffemu-multi`, the Externals dialog (key `8`) chooses the FDD type between
-the two as well, and power-cycles the device for a change, since the firmware
-detects the type as it boots: it is on an Apple2 if at least three of the four
-phases are held low, as an Apple2 does at power-on, for at least a quarter of
-its 200 ms "5v settle" delay. The type is kept in the settings as `fdd-type`.
-In `ffemu-shugart` and `ffemu-apple2` the firmware has no such choice, so the
-dialog does not offer it, and the type is always Shugart or always Apple2.
+In `ffemu-multi`, the Externals dialog (key `8`) chooses the FDD type between the two as well, and power-cycles the device for a change. The type is kept in the settings as `fdd-type`. Separately, the firmware's `interface` option controls host detection. Its multi-firmware default, `auto`, samples the phase inputs during the 200 ms power-on settling delay, detecting Apple2 when no more than one phase is active in at least a quarter of the samples; without Apple2 it falls back to `ibmpc` on STM32F105/AT32F415 or to JC on AT32F435. `interface = apple2` forces Apple2 without detection, `interface = jc` detects Apple2 before following the jumper, and a fixed non-Apple2 interface disables detection. In `ffemu-shugart` and `ffemu-apple2` the firmware has no such choice, so the dialog does not offer it, and the type is always Shugart or always Apple2. If the selected type is Apple2 but the firmware detects Shugart, a dialog asks whether to reset the stepper phases and restart: Yes does both, while No leaves the phases and the current firmware mode unchanged.
 
 The Apple2 type drives the phases as a "universal" cable does, one that serves
 the stock Apple2 firmware, Oleg Odintsov's Gotek firmware 307 for the Agat (the

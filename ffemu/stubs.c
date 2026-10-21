@@ -1066,13 +1066,35 @@ struct volume_ops usb_ops = {
 
 /*
  * Floppy interface: the firmware's own src/floppy.c, with what it includes,
- * runs against the models of hw.c. ffemu renames three of its functions when
+ * runs against the models of hw.c. ffemu renames some of its functions when
  * building it, and wraps them here.
  */
 
 bool_t fw_floppy_handle(void);
 void fw_floppy_insert(unsigned int unit, struct slot *slot);
 void fw_floppy_cancel(void);
+
+#if TARGET == TARGET_multi
+void fw_floppy_detect_interface(unsigned int ms);
+static volatile bool_t fdd_detected;
+
+/* The firmware's detection of the host at boot, noted as done. */
+void floppy_detect_interface(unsigned int ms)
+{
+    fw_floppy_detect_interface(ms);
+    fdd_detected = TRUE;
+}
+
+int emu_fdd_detected(void)
+{
+    return fdd_detected;
+}
+#else
+int emu_fdd_detected(void)
+{
+    return TRUE;
+}
+#endif
 
 /* The image mounted, for the Status window; "" if none. Its name alone,
  * its extension and its size, for the IMG.CFG window. */
