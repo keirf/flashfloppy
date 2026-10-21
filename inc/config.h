@@ -180,7 +180,7 @@ struct packed ff_cfg {
 extern struct ff_cfg ff_cfg;
 extern const struct ff_cfg dfl_ff_cfg;
 
-void flash_ff_cfg_update(void *scratch);
+void flash_ff_cfg_update(const struct ff_cfg *new, void *scratch);
 void flash_ff_cfg_erase(void);
 void flash_ff_cfg_read(void);
 /* The Flash area that holds the configuration slots: FLASH_PAGE_SIZE bytes. */

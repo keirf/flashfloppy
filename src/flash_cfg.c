@@ -70,13 +70,13 @@ static union cfg_slot *cfg_slot_find(void)
     return NULL;
 }
 
-void flash_ff_cfg_update(void *scratch)
+void flash_ff_cfg_update(const struct ff_cfg *new, void *scratch)
 {
     union cfg_slot *new_slot = scratch, *slot = cfg_slot_find();
     uint16_t crc;
 
     /* Nothing to do if Flashed configuration is valid and up to date. */
-    if (slot_is_valid(slot) && !memcmp(&slot->ff_cfg, &ff_cfg, sizeof(ff_cfg)))
+    if (slot_is_valid(slot) && !memcmp(&slot->ff_cfg, new, sizeof(*new)))
         return;
 
     fpec_init();
@@ -98,7 +98,7 @@ void flash_ff_cfg_update(void *scratch)
     }
 
     memset(new_slot, 0, sizeof(*new_slot));
-    memcpy(&new_slot->ff_cfg, &ff_cfg, sizeof(ff_cfg));
+    memcpy(&new_slot->ff_cfg, new, sizeof(*new));
     new_slot->words[SLOTW_DEAD] = 0xffff;
     crc = htobe16(crc16_ccitt(new_slot, sizeof(*new_slot)-2, 0xffff));
     /* Write up to but excluding SLOTW_DEAD. */

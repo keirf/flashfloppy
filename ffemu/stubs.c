@@ -138,15 +138,15 @@ const struct ff_cfg dfl_ff_cfg = {
 
 struct ff_cfg ff_cfg;
 
-void flash_ff_cfg_update(void *scratch)
+void flash_ff_cfg_update(const struct ff_cfg *new, void *scratch)
 {
     struct ff_cfg old;
 
     if ((emu_flash_load(&old, sizeof(old)) == sizeof(old))
-        && !memcmp(&old, &ff_cfg, sizeof(ff_cfg)))
+        && !memcmp(&old, new, sizeof(*new)))
         return;
 
-    emu_flash_save(&ff_cfg, sizeof(ff_cfg));
+    emu_flash_save(new, sizeof(*new));
     printk("CFG: Written to flash\n");
 }
 
