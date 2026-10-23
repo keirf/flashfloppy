@@ -176,6 +176,8 @@ struct packed ff_cfg {
 #define SHOWEXT_auto 2
     uint8_t show_filename_ext;
     bool_t show_tracks_short;
+    /* Bit n: display-order position n, double height and double width. */
+    uint8_t display_order_wide;
 };
 
 extern struct ff_cfg ff_cfg;
