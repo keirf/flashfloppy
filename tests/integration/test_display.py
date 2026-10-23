@@ -1,10 +1,11 @@
 """The LCD's and the OLED's rows as the firmware lays them out: the status
 row's track, in the long form or in short with show-tracks-short, as the apple2
 firmware always gives it, with the phases; display-order's row 4, the image's
-name and its track in short; rows of double width; the folder's name, which
-row 3 scrolls; and a long name's scrolling by pixel. An OLED's rows are read
-as FF OSD gets them, beside it on the I2C bus: the display's text, as many
-columns as it has; or from its pixels, by the firmware's glyphs."""
+name and its track in short; rows of double width; the folders' names, which
+row 3 scrolls and the image selector shows in brackets or after a slash; and
+a long name's scrolling by pixel. An OLED's rows are read as FF OSD gets them,
+beside it on the I2C bus: the display's text, as many columns as it has; or
+from its pixels, by the firmware's glyphs."""
 
 import os
 import re
@@ -665,9 +666,9 @@ class DirectoryTrack(Case, unittest.TestCase):
     def test_scrolls_within_remaining_columns(self):
         r = fr.run(
             "ffemu", ["wait 15000 log Name:",
-                      "wait 10000 display BCDEFGHIJKL 0T00"],
+                      "wait 10000 display /BCDEFGHIJK 0T00"],
             settings=["display = hd44780-16x2"],
-            flash=["display-order = Z,N"],
+            flash=["display-order = Z,N", "show-dir-slash = yes"],
             files={"ABCDEFGHIJKLMNOPQR/A.IMG": bytes(737280)})
         self.assertWaits(r, 2)
 
@@ -755,7 +756,19 @@ class FolderScroll(fr.Case, unittest.TestCase):
             "ffemu", ["wait 15000 log Name:",
                       "wait 10000 display BCDEFGHIJKLMNOPQRSTU"],
             settings=["display = hd44780-20x4"],
-            flash=["display-type = lcd-20x04"],
+            flash=["display-type = lcd-20x04", "show-dir-slash = no"],
+            files={"ABCDEFGHIJKLMNOPQRSTUVWXY/A.IMG": bytes(737280)})
+        self.assertWaits(r, 2)
+
+    def test_slash_stays(self):
+        """A slash prefix stays at the left while the name scrolls in the
+        remaining 15 columns."""
+        r = fr.run(
+            "ffemu", ["wait 15000 log Name:",
+                      "wait 10000 display /BCDEFGHIJKLMNOP"],
+            settings=["display = hd44780-16x2"],
+            flash=["display-type = lcd-16x02", "display-order = D,S",
+                   "show-dir-slash = yes"],
             files={"ABCDEFGHIJKLMNOPQRSTUVWXY/A.IMG": bytes(737280)})
         self.assertWaits(r, 2)
 
@@ -922,6 +935,70 @@ class PixelScroll(fr.Case, unittest.TestCase):
                    "display-scroll-by-pixel = yes"],
             files={"ABCDEFGHIJKLMNOPQRSTUVW.IMG": bytes(737280)})
         self.assertWaits(r, 2)
+
+
+class DirSlash(Case, unittest.TestCase):
+    """The image selector names folders in brackets or with a prefix slash.
+    Selector rows N and C and current-directory rows D and Z keep the slash at
+    the left outside the scrolling window with show-dir-slash. The selector
+    starts on the folder, then Select enters it and Left reaches its parent
+    entry."""
+
+    FILES = {"GAMES/A.IMG": bytes(737280), "B.IMG": bytes(737280)}
+
+    def check(self, names, flash=(), ff_cfg=""):
+        files = dict(self.FILES)
+        files["FF.CFG"] = "autoselect-folder-secs = 0\n" + ff_cfg
+        # The firmware writes FF.CFG's options to flash and resets, which
+        # ends a wait: slept.
+        r = fr.run(
+            "ffemu", ["sleep 6000", "wait 10000 display " + names[0],
+                      "key select", "sleep 500", "key left",
+                      "wait 10000 display " + names[1]],
+            settings=["display = hd44780-16x2"], flash=flash, files=files)
+        self.assertWaits(r, 2)
+
+    def test_brackets(self):
+        self.check(["[GAMES]", "[..]"])
+
+    def test_slash(self):
+        self.check(["/GAMES", "/.."],
+                   ff_cfg="show-dir-slash = yes\n")
+
+    def test_slash_from_flash(self):
+        self.check(["/GAMES", "/.."],
+                   flash=["show-dir-slash = yes"])
+
+    def check_selector_scroll(self, order):
+        r = fr.run(
+            "ffemu", ["wait 10000 display /ABCDEFGHIJKLMNO",
+                      "wait 10000 display /BCDEFGHIJKLMNOP"],
+            settings=["display = hd44780-16x2"],
+            flash=["display-type = lcd-16x02", "display-order = " + order,
+                   "show-dir-slash = yes", "autoselect-folder-secs = 0"],
+            files={"ABCDEFGHIJKLMNOPQRSTUVWXY/A.IMG": bytes(737280)})
+        self.assertWaits(r, 2)
+
+    def test_selector_name_scroll(self):
+        self.check_selector_scroll("N,S")
+
+    def test_selector_combined_scroll(self):
+        self.check_selector_scroll("C,S")
+
+    def check_current_dir(self, title, flash=()):
+        rows, r = self.rows(
+            "ffemu", [], "hd44780-16x2",
+            flash=["display-order = D,Z"] + list(flash),
+            files={"GAMES/A.IMG": bytes(737280)})
+        self.assertEqual(rows[0], title.ljust(16), r.report())
+        self.assertEqual(rows[1], title.ljust(12) + "0T00", r.report())
+
+    def test_current_dir_plain(self):
+        self.check_current_dir("GAMES")
+
+    def test_current_dir_slash(self):
+        self.check_current_dir(
+            "/GAMES", ["show-dir-slash = yes"])
 
 
 if __name__ == "__main__":

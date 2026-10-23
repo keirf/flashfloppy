@@ -143,11 +143,23 @@ static bool_t slot_type(const char *str)
     return !strcmp(cfg.slot.type, str);
 }
 
+#define NAME_PLACE 0
+#define COMBINED_PLACE 1
+#define DIR_PLACE 2
+#define DIR_TRACK_PLACE 3
+#define ERR_PLACE 4
+
 /* The slot name as the display shows it: with the file extension when
  * show-filename-ext asks for it, see update_slot_show_ext(). */
 static char disp_name[sizeof(cfg.slot.name) + sizeof(cfg.slot.type) + 1];
+#ifndef MINIMAL_UI
+static bool_t disp_slash[ERR_PLACE + 1];
+#endif
 static void update_disp_name(void)
 {
+#ifndef MINIMAL_UI
+    disp_slash[NAME_PLACE] = disp_slash[COMBINED_PLACE] = *cfg.slot.name == '/';
+#endif
     snprintf(disp_name, sizeof(disp_name), "%s%s%s", cfg.slot.name,
              cfg.slot_show_ext ? "." : "",
              cfg.slot_show_ext ? cfg.slot.type : "");
@@ -290,10 +302,6 @@ static char disp_dir[sizeof(cfg.slot.name)];
 
 /* The image and folder names scroll within the columns that their rows leave
  * them, each layout at its own offset. */
-#define NAME_PLACE 0
-#define COMBINED_PLACE 1
-#define DIR_PLACE 2
-#define DIR_TRACK_PLACE 3
 static const uint8_t scroll_rows[] = { 0, 4, 3, 5 };
 static const unsigned int scroll_gap = 4;
 struct scroll {
@@ -307,17 +315,23 @@ static struct {
     struct scroll v[2 * ARRAY_SIZE(scroll_rows)];
 } lcd_scroll;
 
-/* Writes @s to row @row, shifted @px pixels left, with a combined row's track
- * after it. */
-static void scroll_write(unsigned int row, unsigned int wide,
-                         const char *s, unsigned int px)
+/* Writes @s to scrolling entry @i, shifted @px pixels left, with a combined
+ * row's track after it. A folder row's slash stays outside the window. */
+static void scroll_write(unsigned int i, const char *s, unsigned int px)
 {
+    unsigned int place = i / 2, wide = i & 1;
+    unsigned int row = scroll_rows[place];
     unsigned int r = row | (wide ? LCD_WIDE : 0), col = 0;
     unsigned int nr = layout_columns(wide);
 
     if ((row == 4) || (row == 5)) {
         col = (row == 4) ? name4_column(wide) : 0;
         nr -= col + track_combined_width(wide);
+    }
+    if (disp_slash[place]) {
+        lcd_write(/*col=*/col, r, /*min=*/1, "/");
+        col++;
+        nr--;
     }
     lcd_write_shifted(/*col=*/col, r, nr, px, s);
     if ((row == 4) || (row == 5))
@@ -326,11 +340,15 @@ static void scroll_write(unsigned int row, unsigned int wide,
 
 void display_write_name(const char *name)
 {
+    bool_t slash = *name == '/';
     unsigned int w;
 
+    disp_slash[NAME_PLACE] = disp_slash[COMBINED_PLACE] = slash;
+    if (slash)
+        name++;
     for (w = 0; w < 2; w++) {
-        scroll_write(/*row=*/0, w, name, /*px=*/0);
-        scroll_write(/*row=*/4, w, name, /*px=*/0);
+        scroll_write(w, name, /*px=*/0);
+        scroll_write(2 + w, name, /*px=*/0);
     }
 }
 
@@ -339,13 +357,15 @@ static void display_write_dir(const char *name)
 {
     unsigned int place, w, i;
 
+    disp_slash[DIR_PLACE] = disp_slash[DIR_TRACK_PLACE] =
+        ff_cfg.show_dir_slash && strcmp(name, "/");
     snprintf(disp_dir, sizeof(disp_dir), "%s", name);
     for (place = DIR_PLACE; place <= DIR_TRACK_PLACE; place++) {
         for (w = 0; w < 2; w++) {
             i = 2 * place + w;
             lcd_scroll.v[i].off = lcd_scroll.v[i].end = 0;
             lcd_scroll.v[i].px = 0;
-            scroll_write(scroll_rows[place], w, disp_dir, 0);
+            scroll_write(i, disp_dir, 0);
         }
     }
 }
@@ -361,17 +381,22 @@ static const char *scroll_text(unsigned int p)
 static void scroll_init(unsigned int i)
 {
     struct scroll *sc = &lcd_scroll.v[i];
-    unsigned int row = scroll_rows[i / 2], wide = i & 1;
+    unsigned int place = i / 2, row = scroll_rows[place], wide = i & 1;
     int diff = sc->off - sc->end;
     unsigned int columns = layout_columns(wide);
+    const char *s = scroll_text(place);
 
     if ((row == 4) || (row == 5))
         columns -= ((row == 4) ? name4_column(wide) : 0)
             + track_combined_width(wide);
+    if (disp_slash[place]) {
+        columns--;
+        if (place <= COMBINED_PLACE)
+            s++;
+    }
     /* One bound for every text, the largest buffer's, as each text ends
      * with a NUL within its own: a bound for each would cost code. */
-    sc->end = max_t(
-        int, strnlen(scroll_text(i / 2), sizeof(disp_name)) - columns, 0);
+    sc->end = max_t(int, strnlen(s, sizeof(disp_name)) - columns, 0);
     if (sc->end && !lcd_scroll.pause)
         sc->end += columns;
     if (!sc->end || (sc->off > sc->end)) {
@@ -385,10 +410,12 @@ static void scroll_init(unsigned int i)
 static void scroll_draw(unsigned int i)
 {
     struct scroll *sc = &lcd_scroll.v[i];
-    unsigned int row = scroll_rows[i / 2];
-    const char *s = scroll_text(i / 2);
+    unsigned int place = i / 2;
+    const char *s = scroll_text(place);
     char msg[lcd_columns+2];
 
+    if ((place <= COMBINED_PLACE) && disp_slash[place])
+        s++;
     if (lcd_scroll.pause || !sc->end)
         snprintf(msg, sizeof(msg), "%s", s + sc->off);
     else if (sc->off <= sc->end)
@@ -397,7 +424,7 @@ static void scroll_draw(unsigned int i)
     else
         snprintf(msg, sizeof(msg), "%*s%s",
                  scroll_gap - (sc->off - sc->end), "", s);
-    scroll_write(row, i & 1, msg, sc->px);
+    scroll_write(i, msg, sc->px);
 }
 
 static void reset_combined_rows(void)
@@ -1818,6 +1845,12 @@ static void read_ff_cfg(void)
                 : SHOWEXT_no;
             break;
 
+#ifndef MINIMAL_UI
+        case FFCFG_show_dir_slash:
+            ff_cfg.show_dir_slash = yes;
+            break;
+#endif
+
         case FFCFG_display_scroll_rate:
             ff_cfg.display_scroll_rate = strtol(opts.arg, NULL, 10);
             if (ff_cfg.display_scroll_rate < 100)
@@ -2297,8 +2330,15 @@ static void native_update(uint8_t slot_mode)
         is_dir:
             /* Leave the full pathname cached in fs->fp. */
             cfg.slot.attributes = fs->fp.fattrib;
-            snprintf(cfg.slot.name, sizeof(cfg.slot.name),
-                     "[%s]", fs->fp.fname);
+            {
+                const char *fmt = "[%s]";
+#ifndef MINIMAL_UI
+                if (ff_cfg.show_dir_slash)
+                    fmt = "/%s";
+#endif
+                snprintf(cfg.slot.name, sizeof(cfg.slot.name), fmt,
+                         fs->fp.fname);
+            }
         } else {
             F_open(&fs->file, fs->fp.fname, FA_READ);
             fs->file.obj.attr = fs->fp.fattrib;
