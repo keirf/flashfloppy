@@ -183,6 +183,7 @@ struct packed ff_cfg {
     bool_t display_scroll_by_pixel;
     bool_t show_dir_slash;
     bool_t display_error_wide;
+    bool_t show_slot_count;
 };
 
 extern struct ff_cfg ff_cfg;
