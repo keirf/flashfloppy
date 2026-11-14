@@ -98,6 +98,7 @@ uint8_t lcd_columns, lcd_rows;
 
 /* Current display mode: Affects row ordering and sizing. */
 uint8_t display_mode = DM_banner;
+#define normal_mode (display_mode <= DM_selector)
 #define menu_mode (display_mode == DM_menu)
 
 /* Occasionally the I2C/DMA engine seems to get stuck. Detect this with 
@@ -400,10 +401,10 @@ unsigned int lcd_row_columns(unsigned int row)
     uint8_t wide;
     unsigned int i;
 
-    /* As oled_to_lcd_row() takes display_order, on the normal screen. */
-    if (is_oled_display && (display_mode == DM_normal)) {
-        order = ff_cfg.display_order;
-        wide = ff_cfg.display_order_wide;
+    /* As oled_to_lcd_row() takes the order, on the normal or selector screen. */
+    if (is_oled_display && normal_mode) {
+        order = lcd_display_order();
+        wide = lcd_display_order_wide();
         for (i = 0; i < 4; i++, order >>= DORD_shift)
             if (((order & DORD_row) == row) && (wide & m(i)))
                 return lcd_columns / 2;
@@ -416,7 +417,7 @@ unsigned int lcd_row_columns(unsigned int row)
  * bottom pages: a text row, or half of a double-height one. */
 static void oled_to_lcd_row(int in_row)
 {
-    uint16_t order;
+    uint16_t order, configured = lcd_display_order();
     int i = 0, row, half;
     bool_t large = FALSE;
 #ifndef MINIMAL_UI
@@ -427,11 +428,11 @@ static void oled_to_lcd_row(int in_row)
     char *pc;
 
     order = (oled_height == 32) ? 0x7710 : menu_mode ? 0x7903 : 0x7183;
-    if ((ff_cfg.display_order != DORD_default) && (display_mode == DM_normal))
-        order = ff_cfg.display_order;
+    if ((configured != DORD_default) && normal_mode)
+        order = configured;
 #ifndef MINIMAL_UI
-    if (display_mode == DM_normal)
-        wide_rows = ff_cfg.display_order_wide;
+    if (normal_mode)
+        wide_rows = lcd_display_order_wide();
 #endif
 
     for (;;) {

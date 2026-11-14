@@ -178,6 +178,8 @@ struct packed ff_cfg {
     bool_t show_tracks_short;
     /* Bit n: display-order position n, double height and double width. */
     uint8_t display_order_wide;
+    uint16_t selector_display_order;
+    uint8_t selector_display_order_wide;
 };
 
 extern struct ff_cfg ff_cfg;
