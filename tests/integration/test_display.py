@@ -51,21 +51,19 @@ def slot_files(count, slot=0):
 
 
 
-FONT_W = {"6x16": 6, "8x16": 8}
-FONT_H = {"6x16": 16, "8x16": 16}
+FONT_W = {"6x16": 6, "8x16": 8, "7x8": 7, "8x8": 8}
+FONT_H = {"6x16": 16, "8x16": 16, "7x8": 8, "8x8": 8}
 
 
 def oled_glyphs(font):
-    """The firmware's glyphs of @font for ASCII, with which the fonts that the
-    build generated from fonts/ begin, by their columns' bytes, the top
-    page's and then the bottom page's, bit 0 a column's top pixel."""
-    path = os.path.join(
-        fr.OUT, "ffemu", "shugart", "gen", "oled_font_%s.c" % font)
-    with open(path) as f:
-        data = bytes(
-            int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", f.read()))
-    n = 2 * FONT_W[font]
-    return {data[i*n:(i+1)*n]: chr(0x20 + i) for i in range(0x7f - 0x20)}
+    """The firmware's glyphs of @font for ASCII by their columns' bytes, the
+    top page's and then the bottom page's, bit 0 a column's top pixel, from
+    the generated font as the harness decodes it."""
+    w = FONT_W[font]
+    glyphs = fr.font_glyphs(font)
+    return {bytes([c & 0xff for c in glyphs[code]]
+                  + [c >> 8 for c in glyphs[code]]): chr(code)
+            for code in range(0x20, 0x7f)}
 
 
 def oled_text(pixels, top, font, tall=True, wide=False):
@@ -104,7 +102,9 @@ class Case(fr.Case):
         r = fr.run(
             name, ["wait 10000 log Name:"] + list(commands)
             + ["sleep 500", "dump", "osd"],
-            settings=["display = " + display], flash=flash, files=files)
+            settings=["display = " + display]
+            + ["lcd-rom = cyr"] * display.startswith("hd44780"),
+            flash=flash, files=files)
         self.assertWaits(r, 1)
         lcd = display.startswith("hd44780")
         out = r.stdout.split("\nosd: ")
@@ -282,15 +282,16 @@ class Apple2(Case, unittest.TestCase):
             flash=["oled-font = 8x16"], files=DSK)
         self.assertEqual(rows[2], "000/000  T:100.1", r.report())
 
-    def status_pixels(self, order, font, tracks=1):
+    def status_pixels(self, order, font, tracks=1, size=64):
         """The OLED's pixels, as rows of `.` and `#`, with display-order
-        @order on 128x64, once the head is @tracks half tracks in."""
+        @order on a panel @size pixels high, once the head is @tracks half
+        tracks in."""
         r = fr.run(
             "ffemu-apple2", ["wait 10000 log Name:"] + half_tracks(tracks)
             + ["sleep 500", "dump"],
-            settings=["display = ssd1306-128x64"],
-            flash=["display-type = oled-128x64", "display-order = " + order,
-                   "oled-font = " + font],
+            settings=["display = ssd1306-128x%d" % size],
+            flash=["display-type = oled-128x%d" % size,
+                   "display-order = " + order, "oled-font = " + font],
             files=DSK)
         self.assertWaits(r, 1)
         return [line for line in r.lines if line and set(line) <= set(".#")]
@@ -312,6 +313,48 @@ class Apple2(Case, unittest.TestCase):
             self.assertEqual(actual, {(x, y) for x in xs for y in ys},
                              f"phase {side}")
 
+    def test_spinner_8x16_geometry(self):
+        """The 14x14 glyph preserves its original shape exactly."""
+        glyph = (0b1100000, 0b1111000, 0b0110000, 0b0000010,
+                 0b0000110, 0b0000111, 0b0000011)
+        frames = [self.status_pixels("0,1", "8x16", n) for n in range(1, 5)]
+        for frame, side in zip(frames, (1, 2, 3, 0)):
+            expected = set()
+            for x in range(14):
+                for y in range(14):
+                    if not (glyph[min(y, 13-y)] & (1 << min(x, 13-x))):
+                        continue
+                    s = ((2 if y < 13-x else 3) if y < x
+                         else (0 if y > 13-x else 1))
+                    if s == side:
+                        expected.add((105+x, 16+y))
+            actual = {(x, y) for y in range(16, 32) for x in range(104, 120)
+                      if frame[y][x] == "#"}
+            self.assertEqual(actual, expected, f"phase {side}")
+
+    def test_spinner_small_geometry(self):
+        """Small fonts have the same 8x8 square, with four-pixel bars."""
+        bars = {
+            0: (range(2, 6), range(6, 8)),
+            1: (range(0, 2), range(2, 6)),
+            2: (range(2, 6), range(0, 2)),
+            3: (range(6, 8), range(2, 6)),
+        }
+        for font, w, col in (("7x8", 7, 14), ("8x8", 8, 13)):
+            left = col*w + (2*w - 8)//2
+            for size, order, top in ((32, "N,S", 8), (32, "N,Sd,I", 12),
+                                     (64, "N,S", 20)):
+                with self.subTest(font=font, size=size, order=order):
+                    frames = [self.status_pixels(order, font, n, size)
+                              for n in range(1, 5)]
+                    for frame, side in zip(frames, (1, 2, 3, 0)):
+                        actual = {(x-left, y-top) for y in range(top, top+8)
+                                  for x in range(left, left+8)
+                                  if frame[y][x] == "#"}
+                        xs, ys = bars[side]
+                        expected = {(x, y) for x in xs for y in ys}
+                        self.assertEqual(actual, expected, f"phase {side}")
+
     def check_spinner(self, font, x, w):
         """The spinner, @w pixels wide from @x, in the status row of double
         height is that of normal height, centered."""
@@ -319,9 +362,10 @@ class Apple2(Case, unittest.TestCase):
         tall = self.status_pixels("0,1d", font)
         spinner = [row[x:x+w] for row in normal[16:32]]
         self.assertIn("#", "".join(spinner))
-        blank = ["." * w] * 8
+        blank = ["." * w] * (7 if font == "8x16" else 8)
+        bottom = ["." * w] * (9 if font == "8x16" else 8)
         self.assertEqual(
-            [row[x:x+w] for row in tall[16:48]], blank + spinner + blank)
+            [row[x:x+w] for row in tall[16:48]], blank + spinner + bottom)
 
     def test_spinner_double_height(self):
         self.check_spinner("6x16", 1 + 14*6, 12)
@@ -505,9 +549,9 @@ class DoubleWidth(Case, unittest.TestCase):
     """A row given as `w` in display-order, double height and double width on
     an OLED: the left half of the row, magnified. The status row has a layout
     of its own there, the track alone at the row's right, the mode of the long
-    form at its left. An Apple2 default spinner stretches with the row, while
-    the compact one keeps its normal size, centered. Row 4 keeps its compact
-    layout."""
+    form at its left. A 16-row font's default Apple2 spinner stretches with the
+    row, while compact and small-font spinners keep their normal size. Row 4
+    keeps its compact layout."""
 
     def pixels(self, name, commands, order, font, flash=(), files=PC,
                mounted=True):
@@ -675,8 +719,28 @@ class DoubleWidth(Case, unittest.TestCase):
                 self.assertEqual(
                     [row[wide_x:wide_x+2*w] for row in wide[0:32]], scaled)
 
+    def test_apple2_small_spinner_not_scaled(self):
+        """Small-font spinners stay 8x8 and centered in wide rows too."""
+        for font, normal_x, compact_x in (
+                ("7x8", 101, 73), ("8x8", 108, 68)):
+            with self.subTest(font=font):
+                normal = self.pixels(
+                    "ffemu-apple2", ["key phase-in"], "0,1", font, files=DSK)
+                wide = self.pixels(
+                    "ffemu-apple2", ["key phase-in"], "1w,0", font, files=DSK)
+                compact = self.pixels(
+                    "ffemu-apple2", ["key phase-in"], "1w,0", font, files=DSK,
+                    flash=["show-tracks-short = yes"])
+                expected = [row[normal_x:normal_x+8] for row in normal[20:28]]
+                self.assertIn("#", "".join(expected))
+                self.assertEqual(
+                    [row[108:116] for row in wide[4:12]], expected)
+                self.assertEqual(
+                    [row[compact_x:compact_x+8] for row in compact[4:12]],
+                    expected)
+
     def test_apple2_compact_spinner(self):
-        """The compact wide row keeps the normal-sized spinner, centered."""
+        """The compact wide row keeps the normal-sized 6x16 spinner."""
         normal = self.pixels(
             "ffemu-apple2", ["key phase-in"], "0,1", "6x16", files=DSK)
         wide = self.pixels(
@@ -686,7 +750,7 @@ class DoubleWidth(Case, unittest.TestCase):
         self.assertIn("#", "".join(spinner))
         blank = ["." * 12] * 8
         self.assertEqual(
-            [row[74:86] for row in wide[0:32]], blank + spinner + blank)
+            [row[75:87] for row in wide[0:32]], blank + spinner + blank)
 
     def test_osd(self):
         """FF OSD gets the status row of normal width."""
@@ -877,6 +941,110 @@ class FolderScroll(fr.Case, unittest.TestCase):
         osd = {[line for line in part.splitlines() if line.startswith("|")][0]
                for part in r.stdout.split("\nosd: ")[1:]}
         self.assertEqual(osd, {"|ABCDEFGHIJKL         |"}, r.report())
+
+
+class SmallFonts(fr.Case, unittest.TestCase):
+    """The 7x8 and 8x8 fonts: four native rows on 128x32, and four rows of
+    double height on 128x64, where display-order's single rows are doubled."""
+
+    def rows(self, font, size, order, tall_rows=()):
+        """Four text rows of an OLED of @size pixels high with @order."""
+        r = fr.run(
+            "ffemu", ["wait 10000 log Name:"] + steps(3)
+            + ["sleep 100", "dump"],
+            settings=["display = ssd1306-128x%d" % size],
+            flash=["display-type = oled-128x%d" % size,
+                   "display-order = " + order, "oled-font = " + font],
+            files=PC)
+        pixels = [line for line in r.lines if line and set(line) <= set(".#")]
+        return [oled_text(pixels, top, font,
+                          tall=(size == 64) or (index in tall_rows))
+                for index, top in enumerate(range(0, size, size // 4))], r
+
+    def check_contents(self, font, rows, report):
+        """Name, status, info and directory on their respective rows."""
+        self.assertTrue(rows[0].startswith("A"), report)
+        self.assertIn("T:03.0", rows[1], report)
+        self.assertIn("MFM", rows[2], report)
+        self.assertTrue(rows[3].startswith("/"), report)
+
+    def test_native_and_doubled_rows(self):
+        for font in ("7x8", "8x8"):
+            for size in (32, 64):
+                with self.subTest(font=font, size=size):
+                    rows, r = self.rows(font, size, "N,S,I,D")
+                    self.check_contents(font, rows, r.report())
+
+    def test_explicit_double_height_on_32(self):
+        """A `d` row takes two of the four native 8-pixel rows."""
+        for font in ("7x8", "8x8"):
+            with self.subTest(font=font):
+                rows, r = self.rows(font, 32, "N,Sd,I", (1,))
+                self.assertTrue(rows[0].startswith("A"), r.report())
+                self.assertIn("T:03.0", rows[1],
+                              r.report())
+                self.assertIn("MFM", rows[3], r.report())
+
+    def test_double_width_on_64(self):
+        """A `w` row is doubled in both dimensions, as with a 16-row font."""
+        for font in ("7x8", "8x8"):
+            with self.subTest(font=font):
+                r = fr.run(
+                    "ffemu", ["wait 10000 log Name:", "sleep 100", "dump"],
+                    settings=["display = ssd1306-128x64"],
+                    flash=["display-type = oled-128x64",
+                           "display-order = Nw,S", "oled-font = " + font],
+                    files=PC)
+                pixels = [line for line in r.lines
+                          if line and set(line) <= set(".#")]
+                name = oled_text(pixels, 0, font, wide=True)
+                status = oled_text(pixels, 16, font)
+                self.assertTrue(name.startswith("A"), r.report())
+                self.assertIn("T:00.0", status, r.report())
+
+    def test_same_row_with_different_widths(self):
+        """Repeated content rows keep their own `d` and `w` suffixes."""
+        for font, expected in (("7x8", "ABCDE0T03"), ("8x8", "ABCD0T03")):
+            with self.subTest(font=font):
+                r = fr.run(
+                    "ffemu", ["wait 10000 log Name:"] + steps(3)
+                    + ["sleep 100", "dump", "flash"],
+                    settings=["display = ssd1306-128x64"],
+                    flash=["display-type = oled-128x64",
+                           "display-order = Cd,Cw,C", "oled-font = " + font,
+                           "show-tracks-short = no"],
+                    files={"ABCDEFGHIJKL.IMG": bytes(737280)})
+                self.assertWaits(r, 1)
+                self.assertEqual(r.flash().get("display-order"), "Cd,Cw,C",
+                                 r.report())
+                pixels = [line for line in r.lines
+                          if line and set(line) <= set(".#")]
+                first = oled_text(pixels, 0, font)
+                second = oled_text(pixels, 16, font, wide=True)
+                third = oled_text(pixels, 32, font)
+                self.assertEqual(second, expected, r.report())
+                self.assertEqual(first, third, r.report())
+
+    def test_wide_then_plain_same_row(self):
+        """A plain repeated row stays narrow after a wide one on 128x64."""
+        for font, expected in (("7x8", "ABCDEFGHIJKL  0T03"),
+                               ("8x8", "ABCDEFGHIJK 0T03")):
+            with self.subTest(font=font):
+                r = fr.run(
+                    "ffemu", ["wait 10000 log Name:"] + steps(3)
+                    + ["sleep 100", "dump", "flash"],
+                    settings=["display = ssd1306-128x64"],
+                    flash=["display-type = oled-128x64",
+                           "display-order = Cw,C", "oled-font = " + font,
+                           "show-tracks-short = no"],
+                    files={"ABCDEFGHIJKL.IMG": bytes(737280)})
+                self.assertWaits(r, 1)
+                self.assertEqual(r.flash().get("display-order"), "Cw,C",
+                                 r.report())
+                pixels = [line for line in r.lines
+                          if line and set(line) <= set(".#")]
+                self.assertEqual(oled_text(pixels, 16, font), expected,
+                                 r.report())
 
 
 def glyph_columns(font, text):
@@ -1358,11 +1526,27 @@ class FontTest(Case, unittest.TestCase):
                         "@ABCDEFGHIJKLMNO", "40-4F",
                         "PQRSTUVWXYZ[\\]^_", "50-5F")])
 
-    def test_oled_codes_without_glyph(self):
-        """The control codes draw alike, as the font's mark of a code without
-        a glyph, 0x10 and on too, the phase spinner's in the apple2
-        firmware, which the font test draws as a glyph, on a 128x32 OLED of
-        one pair a page."""
+    def test_oled_small(self):
+        """Small fonts show two glyph/label pairs on either OLED size."""
+        for font in ("7x8", "8x8"):
+            for size in (32, 64):
+                with self.subTest(font=font, size=size):
+                    display = "ssd1306-128x%d" % size
+                    pixels = self.oled(
+                        "ffemu", ["key right", "sleep 200", "key right"],
+                        ["display-type = oled-128x%d" % size,
+                         "oled-font = " + font], display=display)
+                    width = len(oled_text(pixels, 0, font, tall=size == 64))
+                    self.assertEqual(
+                        [oled_text(pixels, top, font, tall=size == 64)
+                         for top in range(0, size, size // 4)],
+                        [row.ljust(width) for row in (
+                            "@ABCDEFGHIJKLMNO", "40-4F",
+                            "PQRSTUVWXYZ[\\]^_", "50-5F")])
+
+    def test_oled_low_codes(self):
+        """The low character cells show currency and Central European letters,
+        not the former spinner's control codes; only NUL is unassigned there."""
         r = fr.run("ffemu-apple2", ["wait 10000 log Name:"] + FONT_TEST
                    + ["dump", "key right", "sleep 300", "dump"],
                    settings=["display = ssd1306-128x32"], files=DSK)
@@ -1371,8 +1555,9 @@ class FontTest(Case, unittest.TestCase):
         pages = (lines[:32], lines[32:64])
         cells = [tuple(row[1 + 6*i:7 + 6*i] for row in page[:16])
                  for page in pages for i in range(16)]
-        self.assertEqual(set(cells), {cells[0]}, r.report())
         self.assertTrue(any("#" in row for row in cells[0]), r.report())
+        for cell in cells[1:]:
+            self.assertNotEqual(cell, cells[0], r.report())
         self.assertEqual(oled_text(pages[1], 16, "6x16", False, False),
                          "10-1F" + " " * 16)
 
