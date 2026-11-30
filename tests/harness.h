@@ -119,6 +119,8 @@ void host_write(uint32_t start, const uint8_t *cells, uint32_t nr_cells,
 void host_write_at(uint32_t start, const uint8_t *cells, uint32_t nr_cells,
                    unsigned int ticks, unsigned int jitter,
                    unsigned int at_cell, void (*fn)(void));
+/* Called once WGATE is released, before the write pipeline drains. */
+extern void (*host_write_end_hook)(void);
 
 /*
  * Local variables:

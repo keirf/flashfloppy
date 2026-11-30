@@ -390,7 +390,7 @@ static bool_t writing(void)
 {
     struct track_info ti;
     floppy_get_track(&ti);
-    return ti.writing;
+    return ti.write_active;
 }
 
 /* The WDATA ring that the floppy code gave DMA1's channel 2. Its address
@@ -404,6 +404,8 @@ static uint16_t *wdata_ring(void)
         ft_abort(__FILE__, __LINE__, "WDATA ring outside the arena");
     return (uint16_t *)p;
 }
+
+void (*host_write_end_hook)(void);
 
 void host_write_at(uint32_t start, const uint8_t *cells, uint32_t nr_cells,
                    unsigned int ticks, unsigned int jitter,
@@ -449,6 +451,8 @@ void host_write_at(uint32_t start, const uint8_t *cells, uint32_t nr_cells,
     run_until(t0 + TIMER_TO_CLOCK(nr_cells * ticks));
     pin_set(PB, WGATE_PIN, TRUE);
     exti_raise(WGATE_PIN, WGATE_IRQ);
+    if (host_write_end_hook != NULL)
+        host_write_end_hook();
 
     while (writing()) {
         if (++passes == 100000)

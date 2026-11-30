@@ -562,7 +562,9 @@ void floppy_get_track(struct track_info *ti)
     ti->cyl = drive.cyl;
     ti->side = active ? drive.head & (drive.image->nr_sides - 1) : 0;
     ti->sel = drive.sel;
-    ti->writing = (active && dma_wr->state != DMA_inactive);
+    ti->write_active = active && (dma_wr->state != DMA_inactive);
+    ti->writing = active
+        && ((dma_wr->state == DMA_starting) || (dma_wr->state == DMA_active));
     ti->in_da_mode = active ? in_da_mode(drive.image, ti->cyl) : FALSE;
 }
 
