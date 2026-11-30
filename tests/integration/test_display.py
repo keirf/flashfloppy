@@ -1453,9 +1453,9 @@ def rom_cells(codes, rom="cyr"):
 
 # The Main Menu, entered with no drive mounted, and its item Font Test, two
 # steps back from the first, past Exit.
-FONT_TEST = ["key remove", "sleep 500", "key select", "sleep 500",
-             "key left", "sleep 200", "key left", "sleep 200", "key select",
-             "sleep 500"]
+MAIN_MENU = ["key remove", "sleep 500", "key select", "sleep 500"]
+FONT_TEST = MAIN_MENU + ["key left", "sleep 200", "key left", "sleep 200",
+                         "key select", "sleep 500"]
 
 
 class FontTest(Case, unittest.TestCase):
@@ -1473,6 +1473,31 @@ class FontTest(Case, unittest.TestCase):
                    flash=flash, files=files)
         self.assertWaits(r, 1)
         return [line for line in r.lines if line and set(line) <= set(".#")]
+
+    def test_oled_menu_rows(self):
+        """Both menu rows are double height where the display has room."""
+        for font in FONT_H:
+            for size in (32, 64):
+                with self.subTest(font=font, size=size):
+                    tall = (size == 64) or (FONT_H[font] == 8)
+                    r = fr.run(
+                        "ffemu", MAIN_MENU + ["dump"],
+                        settings=["display = ssd1306-128x%d" % size],
+                        flash=["display-type = oled-128x%d" % size,
+                               "oled-font = " + font], files=PC)
+                    self.assertEqual(r.returncode, 0, r.report())
+                    pixels = [line for line in r.lines
+                              if line and set(line) <= set(".#")]
+                    height = FONT_H[font] * (2 if tall else 1)
+                    rows = [oled_text(pixels, top, font, tall=tall)
+                            for top in (0, height)]
+                    width = len(rows[0])
+                    self.assertEqual(
+                        rows, [row.ljust(width) for row in (
+                            "**Main Menu**", "MCU Info")], r.report())
+                    self.assertTrue(all(
+                        c == "." for row in pixels[2 * height:] for c in row),
+                        r.report())
 
     def test_lcd_16x2(self):
         """One pair a page, the codes from 0x00, to the ROM as they are:

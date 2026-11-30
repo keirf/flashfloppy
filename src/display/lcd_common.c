@@ -123,10 +123,11 @@ uint8_t display_mode = DM_banner;
 #define normal_mode (display_mode <= DM_selector)
 #define menu_mode (display_mode == DM_menu)
 #define glyphs_mode (display_mode == DM_glyphs)
-#ifndef MINIMAL_UI
 #define DISPLAY_ORDER(a,b,c,d) \
     ((a) | ((b) << DORD_shift) | ((c) << (2 * DORD_shift)) | \
     ((d) << (3 * DORD_shift)))
+#define DISPLAY_TALL(row) ((row) | DORD_double)
+#ifndef MINIMAL_UI
 #define error_mode (display_mode >= DM_error)
 enum { ERR_NAME, ERR_STATUS, ERR_BLANK = 7 };
 #define ERR_TALL(row) ((row) | DORD_double)
@@ -749,7 +750,12 @@ static void oled_to_lcd_row(int in_row)
 #endif
     char *pc;
 
-    order = (oled_height == 32) ? 0x7710 : menu_mode ? 0x7903 : 0x7183;
+    order = (oled_height == 32) ? DISPLAY_ORDER(0, 1, 7, 7)
+        : menu_mode ? DISPLAY_ORDER(3, 0, DISPLAY_TALL(1), 7)
+        : DISPLAY_ORDER(3, DISPLAY_TALL(0), 1, 7);
+    /* Menus use two rows, enlarged whenever the display has room. */
+    if (menu_mode && (small || (oled_height == 64)))
+        order = DISPLAY_ORDER(DISPLAY_TALL(0), DISPLAY_TALL(1), 7, 7);
     if ((configured != DORD_default) && normal_mode)
         order = configured;
 #ifndef MINIMAL_UI
