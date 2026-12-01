@@ -312,6 +312,28 @@ TEST(img_write_flux)
     CHECK_MEM(file, img, sizeof(file));
 }
 
+static void write_mark_off_after_host(void)
+{
+    struct track_info ti;
+
+    floppy_get_track(&ti);
+    host_write_end_hook = NULL;
+    CHECK(!ti.writing);
+}
+
+/* The write mark ends with WGATE, not when the post-write drain finishes. */
+TEST(img_write_mark_host_only)
+{
+    drive_reset();
+    make_img(&pc720);
+    drive_add("PC720.IMG", img, img_size(&pc720));
+    floppy_boot();
+    floppy_insert_image("PC720.IMG");
+
+    host_write_end_hook = write_mark_off_after_host;
+    host_write_sector(&pc720, 10, 1, 5);
+}
+
 /*
  * HFE: bit cells written as they come, LSB first in the file.
  */
