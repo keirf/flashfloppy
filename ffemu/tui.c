@@ -3328,35 +3328,30 @@ static const char * const fd_tab_name[FT_nr] = {
 
 /* The options of the two tabs of options, as they are laid out: in columns,
  * which "|" ends, the first tab's last "||"; and in groups, which "" ends,
- * of options that belong closely together, a blank row between groups. A
- * radio group, or another cluster with a label, has a blank row above and
- * below it in any case, but for its option's flags, which go right under
- * it. An option that this lacks, as one that a later firmware adds, goes at
- * the end of the second tab, in a group of its own. */
+ * with a blank row between groups. An option that this lacks, as one that a
+ * later firmware adds, goes at the end of the second tab, in a group of its
+ * own. */
 static const char * const fd_places[] = {
     "display-type", "",
     "oled-font", "",
-
+    "lcd-charset", "",
     "show-filename-ext", "",
-    "show-tracks-short", "show-dir-slash", "|",
+    "show-tracks-short", "show-dir-slash", "show-slot-count", "",
+    "write-protect", "|",
     "autoselect-file-secs", "autoselect-folder-secs", "nav-loop", "",
     "twobutton-action", "",
     "rotary", "",
     "folder-sort", "",
-    "sort-priority", "|",
-    "display-order", "display-error-wide", "selector-display-order",
-        "show-slot-count", "",
+    "sort-priority", "",
+    "nav-mode", "indexed-prefix", "|",
+    "display-order", "selector-display-order", "display-error-wide", "",
+    "short-name-codepage", "detect-utf8-in-short-names", "",
     "display-scroll-rate", "display-scroll-pause", "nav-scroll-rate",
         "nav-scroll-pause", "display-scroll-by-pixel", "",
-    "display-off-secs", "",
-    "display-on-activity", "",
-    "image-on-startup", "",
-    "ejected-on-startup", "",
-    "write-protect", "",
-    "nav-mode", "",
-    "indexed-prefix", "",
-    "osd-display-order", "osd-columns", "",
-    "step-volume", "notify-volume", "||",
+    "display-off-secs", "display-on-activity", "",
+    "image-on-startup", "ejected-on-startup", "",
+    "step-volume", "notify-volume", "",
+    "osd-display-order", "osd-columns", "||",
     "interface", "",
     "host", "|",
     "pin02", "",
@@ -3382,6 +3377,7 @@ static const char * const fd_places[] = {
 /* The dialog's width, so that with its shadow it fits 99 columns; and that
  * of a text field, which scrolls, narrowed as far as needed for that. */
 #define FD_MAX_W 97
+#define FD_MAX_H 49
 #define FD_TEXT_W 10
 #define FD_TEXT_MIN_W 6
 static int fd_text_w = FD_TEXT_W;
@@ -3818,7 +3814,6 @@ static void fd_add_option(unsigned int i, int tab, int col, int group)
 {
     struct emu_option_info o;
     const char *names[FD_ITEMS], *opt = fd_opt[i];
-    char label[40];
     struct fview *v;
     unsigned int j, k, nr;
     int first = fd_nr;
@@ -3827,9 +3822,8 @@ static void fd_add_option(unsigned int i, int tab, int col, int group)
     if (!strcmp(opt, "display-type")) {
         fd_add(FV_radio, tab, opt, &o, fd_display_types,
                ARRAY_SIZE(fd_display_types), opt);
-        snprintf(label, sizeof(label), "%s suffix", opt);
         fd_add(FV_check, tab, opt, &o, fd_display_suffixes,
-               ARRAY_SIZE(fd_display_suffixes), label);
+               ARRAY_SIZE(fd_display_suffixes), NULL);
     } else {
         switch (o.kind) {
         case EMU_KIND_yes_no:
@@ -3944,21 +3938,11 @@ static int fd_view_w(const struct fview *v, int field)
     return 0;
 }
 
-/* Whether fview @v is a cluster with a label, as radio buttons are. */
-static bool fd_labeled_cluster(const struct fview *v)
-{
-    return ((v->type == FV_radio) || (v->type == FV_check)) && v->label[0]
-        && !v->boolean;
-}
-
 /* Whether a blank row goes between fviews @a and @b, one under the other:
- * between groups, and above and below a cluster with a label, but for its
- * option's flags, which go right under it. */
+ * between the groups assigned by fd_places[]. */
 static bool fd_gap(const struct fview *a, const struct fview *b)
 {
-    return (a->group != b->group) || fd_labeled_cluster(b)
-        || (fd_labeled_cluster(a)
-            && (b->label[0] || strcmp(a->opt, b->opt)));
+    return a->group != b->group;
 }
 
 /* Places the fviews of tab @tab in their columns, top down: rows from the
@@ -5928,8 +5912,8 @@ void tui_stop(void)
 /*
  * The dialog check, the script command check-dialogs: every dialog drawn in
  * each focus and state that changes what it shows, on a screen of 120 by 50
- * that goes nowhere, and each part of one drawn over another part or over
- * the dialog's frame printed.
+ * that goes nowhere. Each part of one drawn over another part or over the
+ * dialog's frame, and a Flash mem dialog over its size limits, is printed.
  */
 
 static const char check_path[] = "/home/someone/a folder whose name is "
@@ -5995,6 +5979,9 @@ static void check_dialog_states(int d)
             snprintf(probe_found[probe_nr_found++], sizeof(probe_found[0]),
                      "Flash mem: %d columns wide, more than %d", fd_w,
                      FD_MAX_W);
+        if ((fd_h > FD_MAX_H) && (probe_nr_found < ARRAY_SIZE(probe_found)))
+            snprintf(probe_found[probe_nr_found++], sizeof(probe_found[0]),
+                     "Flash mem: %d rows high, more than %d", fd_h, FD_MAX_H);
         for (fd_tab = 0; fd_tab < FT_nr; fd_tab++) {
             for (fd_focus = 0; fd_focus < fd_nr; fd_focus++) {
                 if (!fd_shown(fd_focus) || fd_disabled(fd_focus))

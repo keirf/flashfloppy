@@ -502,7 +502,8 @@ three rows, a lit point as `.`), `log` (the firmware's console output so far),
 `options` (what each option of the Flash mem dialog takes: its name, its kind,
 `number`, `string`, `yes-no`, `named` or `text`, and its names and flags, the
 flags after `+`), `check-dialogs` (every dialog drawn on a screen of 120 by 50
-that goes nowhere, each part drawn over another or cut at its width named),
+that goes nowhere, each part drawn over another or cut at its width named, and
+Flash mem checked to be at most 97 columns wide and 49 rows high),
 `osd` (FF OSD's text, its rows between bars), `imgcfg` (the section of
 `IMG.CFG` that the firmware applies to the image mounted, as the IMG.CFG pane
 shows it, its lines between bars), `save <file>`, which writes the
