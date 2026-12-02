@@ -152,15 +152,16 @@ enum {
 #define FLASH_KEY '9'
 
 /* The key that opens the dialog to choose what the device is connected to:
- * the file system of a USB drive made from a directory, and FF OSD. */
+ * the computer on the cable, in the multi program only, whose firmware
+ * detects it at boot, the file system of a USB drive, and FF OSD. */
 #define EXTERNALS_KEY '8'
 
 /* The dialog on screen, if any, its highlighted button (0 is the first),
- * and the display that the display dialog has selected. */
+ * and the display or the FDD type that its dialog has selected. */
 static enum {
     DLG_none, DLG_quit, DLG_display, DLG_rows, DLG_flash, DLG_emul,
     DLG_externals, DLG_message, DLG_fdfile, DLG_unpack, DLG_write,
-    DLG_fdhelp, DLG_nr
+    DLG_fdhelp, DLG_phase_reset, DLG_nr
 } dialog;
 /* The message box over a dialog: what it says, and the dialog it returns
  * to when closed. */
@@ -182,14 +183,16 @@ static const char * const df_label[DF_nr] = {
     [DF_synth] = "OLED 8x16 ~f~ont",
     [DF_mcu] = "Display driver of ~M~CU",
 };
-/* The Externals dialog's file system, 1 for FAT16, and whether FF OSD is
- * fitted, and the places of its focus. */
-static int dialog_usb_fat;
+/* The Externals dialog's FDD type, file system, 1 for FAT16, and whether
+ * FF OSD is fitted, and the places of its focus, the FDD types in the
+ * multi program only. */
+static int dialog_fdd_type, dialog_usb_fat;
 static bool dialog_osd;
-enum { EF_fat, EF_osd, EF_drive, EF_ok, EF_cancel, EF_nr };
+enum { EF_fdd, EF_fat, EF_osd, EF_drive, EF_ok, EF_cancel, EF_nr };
 /* The Externals dialog's labels, by the control each names, `~` around the
  * letter that moves the focus to it. */
 static const char * const ef_label[EF_nr] = {
+    [EF_fdd] = "~F~DD type: the computer on the floppy cable",
     [EF_fat] = "File ~s~ystem of a USB drive made from a directory",
     [EF_osd] = "FF ~O~SD: the display's text over the host's video",
 };
@@ -1136,7 +1139,7 @@ static void draw_status(int y, int x, int w)
     unsigned int cyl, side;
     const char *image;
     attr_t gray = COLOR_PAIR(CP_text), green = BRIGHT(CP_good);
-    int sel, c;
+    int apple2, sel, c;
 
     frame(y, x, w, PANE_ROWS + 2, "Status", COLOR_PAIR(CP_text),
           COLOR_PAIR(CP_text));
@@ -1154,19 +1157,21 @@ static void draw_status(int y, int x, int w)
     field(&y, x, w, "Board", 0, "%s", emu_board_name());
     y++;
 
-    /* The drive as the firmware sees it: values and states in green, words
-     * and punctuation in gray, as for the USB drive below. */
-    emu_fdd_status(&cyl, &side, &sel, &image);
-    put(y, x, w, 0, "FDD");
+    /* The drive as the firmware sees it, labeled with the mode it detected:
+     * values and states in green, words and punctuation in gray, as for the
+     * USB drive below. */
+    emu_fdd_status(&apple2, &cyl, &side, &sel, &image);
+    put(y, x, w, green, "%s", fdd_type_label[apple2 ? EMU_FDD_TYPE_apple2
+                                             : EMU_FDD_TYPE_shugart]);
     c = piece(y, x + 10, x + w, gray, "Cyl ");
     c = piece(y, c, x + w, green, "%u", cyl);
-    if (!FFEMU_APPLE2) {
+    if (!apple2) {
         c = piece(y, c, x + w, gray, ", side ");
         c = piece(y, c, x + w, green, "%u", side);
     }
     c = piece(y, c, x + w, gray, ", ");
     piece(y++, c, x + w, green, "%s%s", sel ? "" : "not ",
-          FFEMU_APPLE2 ? "enabled" : "selected");
+          apple2 ? "enabled" : "selected");
     field(&y, x, w, "Floppy", image ? BRIGHT(CP_path) : DARK_GRAY, "%s",
           image ? image : "None");
     y++;
@@ -1528,15 +1533,15 @@ static void fdd_panel(int y, int x, int w)
 #define KEY(act) key_attr(now < fdd_lit_until[act])
     unsigned int in = emu_in_fdd;
     uint64_t now = emu_time_ns();
+    bool apple2 = emu_fdd_type == EMU_FDD_TYPE_apple2;
     char ph[5];
     int i, c;
 
     put(y, x, w, 0, "FDD:");
     /* The kind of controller on the other side of the cable. */
-    put(y + 1, x, w, BRIGHT(CP_good), "%s",
-        FFEMU_APPLE2 ? "Apple2" : "Shugart");
+    put(y + 1, x, w, BRIGHT(CP_good), "%s", fdd_type_label[emu_fdd_type]);
 
-    if (FFEMU_APPLE2) {
+    if (apple2) {
         static const char * const name[6] = {
             " DE", "WRQ", "PH0", "PH1", "PH2", "PH3" };
         static const unsigned int bit[6] = {
@@ -1863,7 +1868,7 @@ static void draw_bars(void)
 static bool takes_yes_no(int d)
 {
     return (d == DLG_quit) || (d == DLG_rows) || (d == DLG_emul)
-        || (d == DLG_fdfile);
+        || (d == DLG_fdfile) || (d == DLG_phase_reset);
 }
 
 /* The bottom line: the keys of the dialog open, or else of ffemu. */
@@ -2500,27 +2505,48 @@ static const char *drive_caption(bool *enabled)
         : "Save drive to ~i~mage file";
 }
 
-/* What the device is connected to, each as radio buttons: the file system of
- * a USB drive made from a directory; and FF OSD, as a check box. Below them
- * the drive button, which saves the drive as an image or unpacks an image
- * drive, into ffemu's state folder. */
+/* What the device is connected to, each as radio buttons: in the multi
+ * program the FDD type, what the keyboard stands in for on the cable, which
+ * the firmware detects when it boots; the file system of a USB drive made
+ * from a directory; and FF OSD, as a check box. Below them the drive
+ * button, which saves the drive as an image or unpacks an image drive, into
+ * ffemu's state folder. */
 static void draw_externals_dialog(void)
 {
+    static const char * const what[FDD_TYPE_nr] = {
+        [EMU_FDD_TYPE_shugart] = "Shugart (Beta Disk), IBM PC and the like",
+        [EMU_FDD_TYPE_apple2] = "Apple Disk II, Pravetz/Agat (Izot) 140K"
+    };
     static const char * const fat_label[2] = {
         "FAT32", "FAT16: up to 2 GB, a root folder of 512 entries"
     };
+    char text[96], caption[40];
     int w = 68, h = 7, y, x, i, row;
-    char caption[40];
     const char *c;
     bool enabled;
 
     /* The frame, its empty first row, the buttons and the row of what the
      * drive button wrote, then each cluster's label, options and empty row,
      * and its note below them all. */
+    if (FFEMU_MULTI)
+        h += 1 + FDD_TYPE_nr + 1 + 1;
     h += 1 + 2 + 1 + 1;
     h += 1 + 1 + 1 + 1;
     dialog_box(w, h, "Externals", &y, &x);
     row = y + 2;
+    if (FFEMU_MULTI) {
+        probe_part(ef_label[EF_fdd]);
+        put_marked(row++, x + 3, w - 6, COLOR_PAIR(CP_dialog),
+                   COLOR_PAIR(CP_dlg_hot), ef_label[EF_fdd]);
+        for (i = 0; i < FDD_TYPE_nr; i++) {
+            snprintf(text, sizeof(text), "%s: %s", fdd_type_label[i],
+                     what[i]);
+            radio_row(row++, x + 3, w - 6, i == dialog_fdd_type,
+                      (dialog_focus == EF_fdd) && (i == dialog_fdd_type),
+                      text);
+        }
+        row++;
+    }
     probe_part(ef_label[EF_fat]);
     put_marked(row++, x + 3, w - 6, COLOR_PAIR(CP_dialog),
                COLOR_PAIR(CP_dlg_hot), ef_label[EF_fat]);
@@ -2536,6 +2562,9 @@ static void draw_externals_dialog(void)
               "Fitted, on the I2C bus beside an OLED or an LCD");
     row++;
     probe_part("notes");
+    if (FFEMU_MULTI)
+        put(row++, x + 3, w - 4, COLOR_PAIR(CP_dialog), "%s",
+            "Changing the FDD type restarts the device.");
     put(row++, x + 3, w - 4, COLOR_PAIR(CP_dialog), "%s",
         "Changing the file system inserts such a drive again.");
     put(row++, x + 3, w - 4, COLOR_PAIR(CP_dialog), "%s",
@@ -2751,6 +2780,28 @@ static void draw_emul_dialog(void)
     button(y + 5, x + w / 2 + 4, button_attr(1), "  No  ");
 }
 
+static void draw_phase_reset_dialog(void)
+{
+    static const char * const text[] = {
+        "FDD type is Apple2, but the firmware detected Shugart.",
+        "Stepper phases left on caused the mismatch.",
+        "Reset phases and restart?"
+    };
+    int w = 32, y, x;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(text); i++)
+        if ((int)strlen(text[i]) + 8 > w)
+            w = strlen(text[i]) + 8;
+    dialog_box(w, ARRAY_SIZE(text) + 5, "FDD type", &y, &x);
+    for (i = 0; i < ARRAY_SIZE(text); i++)
+        put(y + 2 + i, x + 4, w - 5, COLOR_PAIR(CP_dialog), "%s", text[i]);
+    button(y + ARRAY_SIZE(text) + 2, x + w / 2 - 12, button_attr(0),
+           "  Yes  ");
+    button(y + ARRAY_SIZE(text) + 2, x + w / 2 + 4, button_attr(1),
+           "  No  ");
+}
+
 static void draw_dialog(void)
 {
     switch (dialog) {
@@ -2790,6 +2841,9 @@ static void draw_dialog(void)
         draw_flash_dialog();
         draw_fdhelp();
         break;
+    case DLG_phase_reset:
+        draw_phase_reset_dialog();
+        break;
     case DLG_message:
         /* Over the dialog it came from. */
         if (msg_return == DLG_flash)
@@ -2803,7 +2857,7 @@ static void draw_dialog(void)
 enum {
     DK_none, DK_taken, DK_quit, DK_display, DK_rows_yes, DK_rows_no,
     DK_emul_yes, DK_emul_no, DK_externals, DK_drive, DK_fdfile_yes,
-    DK_fdfile_no,
+    DK_fdfile_no, DK_phase_reset,
     DK_unpack, DK_write
 };
 
@@ -2894,8 +2948,11 @@ static int externals_dialog_key(int key)
             dialog_osd = !dialog_osd;
         break;
     case KEY_UP: case KEY_DOWN:
-        if ((dialog_focus == EF_fat) && (dialog_usb_fat + d >= 0)
-            && (dialog_usb_fat + d < 2))
+        if ((dialog_focus == EF_fdd) && (dialog_fdd_type + d >= 0)
+            && (dialog_fdd_type + d < FDD_TYPE_nr))
+            dialog_fdd_type += d;
+        else if ((dialog_focus == EF_fat) && (dialog_usb_fat + d >= 0)
+                 && (dialog_usb_fat + d < 2))
             dialog_usb_fat += d;
         break;
     case 27:
@@ -2911,15 +2968,17 @@ static int externals_dialog_key(int key)
             label = (i == EF_drive) ? (enabled ? drive_caption(NULL) : NULL)
                 : ef_label[i];
             if ((key > 0) && (key < 0x80) && (label != NULL)
-                && (hotkey_of(label) == tolower(key)))
+                && (hotkey_of(label) == tolower(key))
+                && ((i != EF_fdd) || FFEMU_MULTI))
                 dialog_focus = i;
         }
         break;
     }
-    if (step != 0) {
+    while (step != 0) {
         dialog_focus = (dialog_focus + EF_nr + step) % EF_nr;
-        if ((dialog_focus == EF_drive) && !enabled)
-            dialog_focus = (dialog_focus + EF_nr + step) % EF_nr;
+        if (((dialog_focus != EF_fdd) || FFEMU_MULTI)
+            && ((dialog_focus != EF_drive) || enabled))
+            break;
     }
     dialog_button = (dialog_focus == EF_cancel);
     return DK_taken;
@@ -2971,6 +3030,15 @@ static int dialog_key(int key)
             return DK_taken;
         dialog = DLG_flash;
         return ((key == '\n') && (dialog_button == 0)) ? done : DK_taken;
+    }
+
+    if (dialog == DLG_phase_reset) {
+        int done = ((key == '\n') && (dialog_button == 0))
+            ? DK_phase_reset : DK_taken;
+        if ((key != 27) && (key != '\n'))
+            return DK_taken;
+        dialog = DLG_none;
+        return done;
     }
 
     /* The rows and emul dialogs have no way back: the display or the flash
@@ -3166,6 +3234,18 @@ static void set_display(int display, int mcu)
     }
     if (rows_restart)
         leave(KEY_ACT_reset);
+}
+
+/* Makes the computer on the cable one of FDD type @type, if another than it
+ * is, and power-cycles the device, which detects the type as it boots. */
+static void set_fdd_type(int type)
+{
+    if (type == config.fdd_type)
+        return;
+    ui_fdd_set_type(type);
+    config.fdd_type = type;
+    rc_save();
+    leave(KEY_ACT_reset);
 }
 
 /*
@@ -4411,6 +4491,33 @@ static void check_flash_dump(void)
     pending = now;
 }
 
+/* A warning, once the firmware has detected at boot which host is on the
+ * cable, if that is not the FDD type: the firmware then serves the other
+ * kind of host, as on a Gotek, until a power cycle with the signals at rest. */
+static void check_fdd_type(void)
+{
+    static bool checked;
+    unsigned int cyl, side;
+    const char *image;
+    int apple2, sel;
+
+    if (!FFEMU_MULTI || checked || !emu_fdd_detected())
+        return;
+    checked = true;
+    emu_fdd_status(&apple2, &cyl, &side, &sel, &image);
+    if (!apple2 == (emu_fdd_type != EMU_FDD_TYPE_apple2))
+        return;
+    if (apple2) {
+        show_message((dialog == DLG_message) ? msg_return : dialog, "FDD type",
+                     "The FDD type is Shugart, but at power-on the firmware "
+                     "took the host for an Apple2 and serves it in Apple2 "
+                     "mode. Power-cycle with Home, the host's signals at rest");
+    } else {
+        dialog = DLG_phase_reset;
+        dialog_button = 0;
+    }
+}
+
 static void draw_fdfile_dialog(void)
 {
     const char *head = fdf_writable
@@ -5232,6 +5339,8 @@ static void draw_flash_dialog(void)
  * types there. */
 static int fdd_key(int key)
 {
+    bool apple2 = emu_fdd_type == EMU_FDD_TYPE_apple2;
+
     switch (key) {
     case '[':
         return FDD_ACT_sel;
@@ -5240,11 +5349,11 @@ static int fdd_key(int key)
     case ']':
         return FDD_ACT_motor;
     case '-':
-        return FFEMU_APPLE2 ? FDD_ACT_phase_out : FDD_ACT_dir;
+        return apple2 ? FDD_ACT_phase_out : FDD_ACT_dir;
     case '+': case '=':
-        return FFEMU_APPLE2 ? FDD_ACT_phase_in : FDD_ACT_step;
+        return apple2 ? FDD_ACT_phase_in : FDD_ACT_step;
     case '\\': case '/':
-        return FFEMU_APPLE2 ? FDD_ACT_release : FDD_ACT_side;
+        return apple2 ? FDD_ACT_release : FDD_ACT_side;
     }
     return -1;
 }
@@ -5303,9 +5412,10 @@ static void open_externals_dialog(void)
 {
     dialog = DLG_externals;
     dialog_button = 0;
+    dialog_fdd_type = config.fdd_type;
     dialog_usb_fat = config.usb_fat16;
     dialog_osd = config.osd;
-    dialog_focus = EF_fat;
+    dialog_focus = FFEMU_MULTI ? EF_fdd : EF_fat;
     ef_note[0] = '\0';
 }
 
@@ -5381,15 +5491,22 @@ static void handle_key(int key)
         leave(KEY_ACT_reset);
     case DK_emul_no:
         leave(KEY_ACT_reset);
+    case DK_phase_reset:
+        ui_fdd_action(FDD_ACT_release);
+        leave(KEY_ACT_reset);
     case DK_externals:
+        /* The file system first: the new type restarts the device. */
         ui_usb_set_fat16(dialog_usb_fat == 1);
         /* The firmware finds FF OSD as it starts: a change restarts the
-         * device. */
+         * device, as one of the FDD type does. */
         if (dialog_osd != config.osd) {
             config.osd = dialog_osd;
-            rc_save();
-            leave(KEY_ACT_reset);
+            if (dialog_fdd_type == config.fdd_type) {
+                rc_save();
+                leave(KEY_ACT_reset);
+            }
         }
+        set_fdd_type(dialog_fdd_type);
         return;
     case DK_drive:
         drive_button();
@@ -5645,6 +5762,7 @@ static void *tui_thread(void *unused)
 
         ui_poll();
         check_flash_dump();
+        check_fdd_type();
         /* Each step of the spinner is written to the terminal: when two in a
          * row fail, the terminal has gone with no hangup signal, as a
          * terminal window does when its process is killed. */
@@ -5806,6 +5924,9 @@ static void check_dialog_states(int d)
         open_externals_dialog();
         for (dialog_focus = 0; dialog_focus < EF_nr; dialog_focus++)
             check_dialog(d);
+        break;
+    case DLG_phase_reset:
+        check_buttons(d, 2);
         break;
     case DLG_message:
         fd_open();

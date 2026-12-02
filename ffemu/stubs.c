@@ -251,7 +251,10 @@ static const struct emu_named interface_names[] = {
     { "jc", FINTF_JC }, { "shugart", FINTF_SHUGART },
     { "ibmpc", FINTF_IBMPC }, { "ibmpc-hdout", FINTF_IBMPC_HDOUT },
     { "jppc", FINTF_JPPC }, { "jppc-hdout", FINTF_JPPC_HDOUT },
-    { "akai-s950", FINTF_JPPC_HDOUT }, { "amiga", FINTF_AMIGA }
+    { "akai-s950", FINTF_JPPC_HDOUT }, { "amiga", FINTF_AMIGA },
+#if TARGET == TARGET_multi
+    { "auto", FINTF_AUTO }, { "apple2", FINTF_APPLE2 }
+#endif
 };
 static const struct emu_named host_names[] = {
     { "acorn", HOST_acorn }, { "akai", HOST_akai }, { "casio", HOST_casio },
@@ -331,6 +334,9 @@ static const struct emu_named notify_flags[] = {
 #define STRING { .kind = EMU_KIND_string }
 static const struct emu_option_info info[OPT_nr] = {
     [OPT_interface] = NAMED(interface_names),
+#if TARGET == TARGET_multi
+    [OPT_apple2_fw307_wiring_support] = YES_NO,
+#endif
     [OPT_host] = NAMED(host_names),
     [OPT_pin02] = NAMED(pin_names),
     [OPT_pin34] = NAMED(pin_names),
@@ -1060,13 +1066,35 @@ struct volume_ops usb_ops = {
 
 /*
  * Floppy interface: the firmware's own src/floppy.c, with what it includes,
- * runs against the models of hw.c. ffemu renames three of its functions when
+ * runs against the models of hw.c. ffemu renames some of its functions when
  * building it, and wraps them here.
  */
 
 bool_t fw_floppy_handle(void);
 void fw_floppy_insert(unsigned int unit, struct slot *slot);
 void fw_floppy_cancel(void);
+
+#if TARGET == TARGET_multi
+void fw_floppy_detect_interface(unsigned int ms);
+static volatile bool_t fdd_detected;
+
+/* The firmware's detection of the host at boot, noted as done. */
+void floppy_detect_interface(unsigned int ms)
+{
+    fw_floppy_detect_interface(ms);
+    fdd_detected = TRUE;
+}
+
+int emu_fdd_detected(void)
+{
+    return fdd_detected;
+}
+#else
+int emu_fdd_detected(void)
+{
+    return TRUE;
+}
+#endif
 
 /* The image mounted, for the Status window; "" if none. Its name alone,
  * its extension and its size, for the IMG.CFG window. */
@@ -1098,13 +1126,14 @@ bool_t floppy_handle(void)
     return rc;
 }
 
-void emu_fdd_status(unsigned int *cyl, unsigned int *side, int *sel,
-                    const char **name)
+void emu_fdd_status(int *apple2, unsigned int *cyl, unsigned int *side,
+                    int *sel, const char **name)
 {
     struct track_info ti;
 
     /* From another thread, which may see a mount half done. */
     floppy_get_track(&ti);
+    *apple2 = apple2_mode;
     *cyl = ti.cyl;
     *side = ti.side;
     *sel = ti.sel;
@@ -1130,6 +1159,8 @@ const char *emu_fw_target(void)
 {
 #if TARGET == TARGET_apple2
     return "Apple2";
+#elif TARGET == TARGET_multi
+    return "Multi";
 #else
     return "Shugart";
 #endif

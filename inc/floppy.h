@@ -16,11 +16,38 @@
 #define sampleclk_stk(x) ((x) * (SAMPLECLK_MHZ / STK_MHZ))
 #define stk_sampleclk(x) ((x) / (SAMPLECLK_MHZ / STK_MHZ))
 
-#if TARGET == TARGET_apple2
-#define WDATA_TOGGLE TRUE
+/* Apple2 mode: the host steps the head with four stepper phases in place of
+ * STEP and DIR, WDATA toggles at each flux reversal, WRPROT is inverted, and
+ * the images are those of apple2_image_type[]. The apple2 target (and its
+ * bootloader) is always in this mode; the multi target detects it at boot,
+ * and serves a Shugart host otherwise. */
+#if (TARGET == TARGET_apple2) || defined(APPLE2_BOOTLOADER)
+#define apple2_mode TRUE
+#elif TARGET == TARGET_multi
+extern bool_t apple2_mode;
+/* Watches the phase inputs for @ms milliseconds, and sets apple2_mode if an
+ * Apple2 host is driving them. Takes the place of the 5v settle delay. */
+void apple2_detect(unsigned int ms);
+/* Applies interface=apple2/auto/jc before floppy_init(). Fixed and forced
+ * modes retain the same 5v settle delay without sampling the phases. */
+void floppy_detect_interface(unsigned int ms);
 #else
-#define WDATA_TOGGLE FALSE
+#define apple2_mode FALSE
 #endif
+
+/* The targets that have Apple2 mode: always, or as detected at boot. */
+#define TARGET_SUPPORTS_APPLE2 \
+    ((TARGET == TARGET_apple2) || (TARGET == TARGET_multi))
+
+/* Apple2 mode as detected at boot. What the multi target adds to the mode
+ * is left out of the apple2 target, which is always in it. */
+#if TARGET == TARGET_multi
+#define apple2_detected apple2_mode
+#else
+#define apple2_detected FALSE
+#endif
+
+#define WDATA_TOGGLE apple2_mode
 
 #define FINTF_SHUGART     0
 #define FINTF_IBMPC       1
@@ -28,6 +55,19 @@
 #define FINTF_JPPC_HDOUT  3
 #define FINTF_AMIGA       4
 #define FINTF_JPPC        5
+
+/* Factory default: multi detects Apple2, then uses IBM PC on
+ * STM32F105/AT32F415 and JC on AT32F435. Other targets retain JC. */
+#if TARGET == TARGET_multi
+#define FINTF_DEFAULT FINTF_AUTO
+#if MCU == MCU_stm32f105
+#define FINTF_AUTO_FALLBACK FINTF_IBMPC
+#else
+#define FINTF_AUTO_FALLBACK FINTF_JC
+#endif
+#else
+#define FINTF_DEFAULT FINTF_JC
+#endif
 
 #define outp_dskchg 0
 #define outp_index  1
@@ -250,9 +290,17 @@ extern const struct image_type {
 /* Whether @ext, NUL-ended, is the extension of image type @type. */
 bool_t image_type_is(const struct image_type *type, const char *ext);
 
+/* The types served in Apple2 mode: a list of the multi target's own, or
+ * all of image_type[] in the apple2 target. */
+#if TARGET == TARGET_multi
+extern const struct image_type apple2_image_type[];
+#else
+#define apple2_image_type image_type
+#endif
+
 /* Is given file valid to open as an image? */
 bool_t image_valid(FILINFO *fp);
-#if TARGET == TARGET_apple2
+#if TARGET_SUPPORTS_APPLE2
 /* Logs and clears the count of the files image_valid() refused by size, at
  * the end of a folder scan. */
 void image_log_hidden(void);
@@ -323,8 +371,9 @@ static inline unsigned int im_nphys_cyls(struct image *im)
 }
 static inline bool_t in_da_mode(struct image *im, unsigned int cyl)
 {
-#if TARGET == TARGET_shugart
-    return cyl >= max_t(unsigned int, DA_FIRST_CYL, im_nphys_cyls(im));
+#if (TARGET == TARGET_shugart) || (TARGET == TARGET_multi)
+    return !apple2_mode
+        && (cyl >= max_t(unsigned int, DA_FIRST_CYL, im_nphys_cyls(im)));
 #else
     return FALSE;
 #endif

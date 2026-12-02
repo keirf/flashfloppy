@@ -62,8 +62,8 @@ def ff_cfg_names(block):
 
 class Options(unittest.TestCase):
 
-    def test_table_matches_ff_cfg(self):
-        r = fr.run("ffemu", ["options"])
+    def check_table(self, program):
+        r = fr.run(program, ["options"])
         table = {}
         for line in r.lines:
             words = line.split()
@@ -72,11 +72,18 @@ class Options(unittest.TestCase):
                     words[2], {w for w in words[3:] if w[0] != "+"},
                     {w[1:] for w in words[3:] if w[0] == "+"})
         blocks = ff_cfg_blocks()
-        self.assertEqual(set(table), set(blocks), r.report())
+        expected = set(blocks)
+        if program != "ffemu-multi":
+            expected.remove("apple2-fw307-wiring-support")
+        self.assertEqual(set(table), expected, r.report())
         for name, block in blocks.items():
-            with self.subTest(option=name):
+            if name not in expected:
+                continue
+            with self.subTest(program=program, option=name):
                 kind, values, flags = table[name]
                 names, number = ff_cfg_names(block)
+                if (program != "ffemu-multi") and (name == "interface"):
+                    names -= {"auto", "apple2"}
                 if name in TEXT:
                     self.assertEqual(kind, "text")
                     continue
@@ -84,6 +91,10 @@ class Options(unittest.TestCase):
                 if number:
                     self.assertEqual(kind, "number")
                 self.assertEqual(values | flags, names)
+
+    def test_table_matches_ff_cfg(self):
+        self.check_table("ffemu")
+        self.check_table("ffemu-multi")
 
 
 if __name__ == "__main__":

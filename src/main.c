@@ -248,7 +248,8 @@ static void display_write_slot(bool_t nav_mode)
     } else if (!(cfg.slot.attributes & AM_DIR)) {
         char ext[8];
         filename_extension(cfg.slot.name, ext, sizeof(ext));
-        for (type = &image_type[0]; type->open != NULL; type++)
+        type = apple2_mode ? &apple2_image_type[0] : &image_type[0];
+        for (; type->open != NULL; type++)
             if (image_type_is(type, ext)
                 || image_type_is(type, cfg.slot.type))
                 break;
@@ -1029,12 +1030,27 @@ static void read_ff_cfg(void)
         case FFCFG_interface: {
             const static uint8_t v[] = {
                 FINTF_SHUGART, FINTF_IBMPC, FINTF_IBMPC_HDOUT, FINTF_JPPC,
-                FINTF_JPPC_HDOUT, FINTF_JPPC_HDOUT, FINTF_AMIGA, FINTF_JC };
-            ff_cfg.interface = v[word_index(
-                opts.arg, "shugart\0ibmpc\0ibmpc-hdout\0jppc\0jppc-hdout\0"
-                "akai-s950\0amiga\0")];
+                FINTF_JPPC_HDOUT, FINTF_JPPC_HDOUT, FINTF_AMIGA, FINTF_JC,
+#if TARGET == TARGET_multi
+                FINTF_AUTO, FINTF_APPLE2, FINTF_AUTO
+#endif
+            };
+            const static char names[] =
+                "shugart\0ibmpc\0ibmpc-hdout\0jppc\0jppc-hdout\0"
+                "akai-s950\0amiga\0"
+#if TARGET == TARGET_multi
+                "jc\0auto\0apple2\0"
+#endif
+                ;
+            ff_cfg.interface = v[word_index(opts.arg, names)];
             break;
         }
+
+#if TARGET == TARGET_multi
+        case FFCFG_apple2_fw307_wiring_support:
+            ff_cfg.apple2_fw307_wiring_support = yes;
+            break;
+#endif
 
         case FFCFG_host: {
             const static uint8_t v[] = {
@@ -1365,6 +1381,14 @@ static void read_ff_cfg(void)
 
 static void process_ff_cfg_opts(const struct ff_cfg *old)
 {
+#if TARGET == TARGET_multi
+    /* The host protocol, its pins and interrupts are selected at boot. */
+    if ((ff_cfg.interface != old->interface)
+        || (ff_cfg.apple2_fw307_wiring_support
+            != old->apple2_fw307_wiring_support))
+        system_reset();
+#endif
+
     /* chgrst, motor-delay: Reset EXTI handlers. */
     if ((ff_cfg.motor_delay != old->motor_delay)
         || (ff_cfg.chgrst != old->chgrst)) {
@@ -3149,11 +3173,13 @@ static void noinline banner(void)
 #endif
         led_7seg_write_string(
 #if LEVEL == LEVEL_logfile
-            "LOG"
+            apple2_detected ? "A2L" : "LOG"
 #elif TARGET == TARGET_quickdisk
             (led_7seg_nr_digits() == 3) ? "Q"sep_ch"D" : "QD"
 #else
-            (led_7seg_nr_digits() == 3) ? "F"sep_ch"F" : "FF"
+            apple2_detected
+            ? ((led_7seg_nr_digits() == 3) ? "A"sep_ch"2" : "A2")
+            : (led_7seg_nr_digits() == 3) ? "F"sep_ch"F" : "FF"
 #endif
             );
 #undef sep_ch
@@ -3169,11 +3195,11 @@ static void noinline banner(void)
 #endif
         snprintf(msg[0], sizeof(msg[0]), "%s%s", fw_ver,
 #if LEVEL == LEVEL_logfile
-                 " Log"
+                 apple2_detected ? " A2L" : " Log"
 #elif TARGET == TARGET_quickdisk
                  " QD"
 #else
-                 ""
+                 apple2_detected ? " A2" : ""
 #endif
             );
         snprintf(msg[1], sizeof(msg[1]), "%9s %dkB", msg[0], ram_kb);
@@ -3319,7 +3345,12 @@ int main(void)
     console_init();
     board_init();
     console_crash_on_input();
+#if TARGET == TARGET_multi
+    flash_ff_cfg_read();
+    floppy_detect_interface(200); /* 5v settle */
+#else
     delay_ms(200); /* 5v settle */
+#endif
 
     printk("\n** FlashFloppy %s\n", fw_ver);
     printk("** Keir Fraser <keir.xen@gmail.com>\n");
@@ -3330,7 +3361,9 @@ int main(void)
 
     speaker_init();
 
+#if TARGET != TARGET_multi
     flash_ff_cfg_read();
+#endif
 
     floppy_init();
 

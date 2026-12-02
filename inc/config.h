@@ -33,7 +33,9 @@ struct packed ff_cfg {
      * by merging old and new structures of different sizes. */
     uint8_t size;
     /* interface: FINTF_* interface mode */
-#define FINTF_JC 255 /* mode specified by jumper JC */
+#define FINTF_APPLE2 253 /* multi: force Apple2, without detection */
+#define FINTF_AUTO   254 /* multi: detect Apple2, then the automatic fallback */
+#define FINTF_JC     255 /* detect Apple2 in multi, then use jumper JC */
     uint8_t interface; /* FINTF_* interface mode */
     char da_report_version[16]; 
     uint8_t autoselect_file_secs;
@@ -175,6 +177,9 @@ struct packed ff_cfg {
 #define SHOWEXT_yes  1
 #define SHOWEXT_auto 2
     uint8_t show_filename_ext;
+#if TARGET == TARGET_multi
+    bool_t apple2_fw307_wiring_support;
+#endif
 };
 
 extern struct ff_cfg ff_cfg;

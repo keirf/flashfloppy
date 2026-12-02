@@ -17,19 +17,24 @@ Written with the help of Claude.
 
 ## Building
 
-    make -C ffemu [O=<path>] [TARGET=shugart|apple2]
+    make -C ffemu [O=<path>] [TARGET=shugart|apple2|multi]
 
-The plain `make` at the top of the tree builds both programs as well, along
-with the firmware and with the same `O=`, so that a firmware change that breaks
-ffemu fails the regular build.
+The plain `make` at the top of the tree builds the three programs as well,
+along with the firmware and with the same `O=`, so that a firmware change that
+breaks ffemu fails the regular build.
 
 The program is `out/ffemu/shugart/ffemu-shugart` under `<path>`, which defaults
-to the top of the source tree. `TARGET=apple2` builds
-`out/ffemu/apple2/ffemu-apple2` instead, which runs the Apple2 firmware: it
-lists only HFE images, and its board code is that of the release, which keeps
-the rotary encoder where the Apple2 debug build puts two stepper phases. The
-two programs keep their settings and logs apart, in `ffemu-shugart/` and
-`ffemu-apple2/` of the directories below. The build needs a C compiler,
+to the top of the source tree. It runs the shugart firmware, which serves a
+Shugart host. `TARGET=apple2` builds `out/ffemu/apple2/ffemu-apple2` instead,
+which runs the apple2 firmware: it serves an Apple2 host and lists only the
+Apple2 images. `TARGET=multi` builds `out/ffemu/multi/ffemu-multi`, which runs
+the multi firmware: it serves a Shugart host and an Apple2 host alike,
+detecting which one it is connected to as it boots, and in its Apple2 mode
+lists only the Apple2 images, HFE, .nib, .nic, .dsk, .do and .po. In these two,
+the board and floppy code is that of the release, which keeps the rotary
+encoder where a debug build puts two stepper phases. The programs keep their
+settings and logs apart, in `ffemu-shugart/`, `ffemu-apple2/` and
+`ffemu-multi/` of the directories below. The build needs a C compiler,
 `objcopy`, Python 3 (for the font and configuration generators of the firmware
 build) and the wide-character "ncurses" library with its headers:
 `ncurses-devel` on Cygwin/MSYS2, `libncurses-dev` on Debian and Ubuntu. On
@@ -285,15 +290,15 @@ it included, stays.
 
 ## The floppy interface
 
-The FDD rows of the Controls pane show the kind of controller on the other side
-of the cable, `Shugart` or `Apple2`, and the signals that it sends to the
-drive, each lit in dark yellow while it is active as on the schematics,
-whatever its voltage, with the key that changes it below:
+The FDD rows of the Controls pane show the FDD type, the kind of controller on
+the other side of the cable, `Shugart` or `Apple2`, and the signals that it
+sends to the drive, each lit in dark yellow while it is active as on the
+schematics, whatever its voltage, with the key that changes it below:
 
-- Shugart: `[` toggles DS (drive select), `]` MO (motor on), `;` WRG (write
-  gate), `-` DIR (step direction: active, as at the start, steps inward to
-  higher tracks), `+` sends a STP (step) pulse, which stays lit for a moment,
-  and `\` toggles SID (side select).
+- Shugart (Shugart, PC and the like): `[` toggles DS (drive select), `]` MO
+  (motor on), `;` WRG (write gate), `-` DIR (step direction: active, as at the
+  start, steps inward to higher tracks), `+` sends a STP (step) pulse, which
+  stays lit for a moment, and `\` toggles SID (side select).
 - Apple2: `[` toggles DE (drive enable), `;` WRQ (write request), and `+` and
   `-` move the stepper phases PH0 to PH3 to their next or previous state in the
   cycle a computer goes through: phase 0 alone, phases 0 and 1, phase 1 alone,
@@ -306,13 +311,27 @@ The write signal comes with no data, which ffemu does not emulate: the firmware
 shows a write in progress on its display as the device does, and the write
 brings nothing to the image.
 
+In `ffemu-multi`, the Externals dialog (key `8`) chooses the FDD type between the two as well, and power-cycles the device for a change. The type is kept in the settings as `fdd-type`. Separately, the firmware's `interface` option controls host detection. Its multi-firmware default, `auto`, samples the phase inputs during the 200 ms power-on settling delay, detecting Apple2 when no more than one phase is active in at least a quarter of the samples; without Apple2 it falls back to `ibmpc` on STM32F105/AT32F415 or to JC on AT32F435. `interface = apple2` forces Apple2 without detection, `interface = jc` detects Apple2 before following the jumper, and a fixed non-Apple2 interface disables detection. In `ffemu-shugart` and `ffemu-apple2` the firmware has no such choice, so the dialog does not offer it, and the type is always Shugart or always Apple2. If the selected type is Apple2 but the firmware detects Shugart, a dialog asks whether to reset the stepper phases and restart: Yes does both, while No leaves the phases and the current firmware mode unchanged.
+
+The Apple2 type drives the phases as a "universal" cable does, one that serves
+the stock Apple2 firmware, Oleg Odintsov's Gotek firmware 307 for the Agat (the
+gotek-sa390 project of https://svn.code.sf.net/p/agat-hardware/code) and this
+one alike: at the MCU, PH0 on PA10, PH1 on PA9 and on pin 32 at the same time,
+PH2 and PH3 on the DIR and STEP pins. That is hard-coded: ffemu is for the user
+interface, not for trying wirings, so the firmware's second pin set, PH1 on pin
+32 alone, is never what it sees, and the standard set always wins its boot-time
+detection.
+
 `=` also works as `+`, and `/` as `\`, which is the key that types it on a
 Russian layout, as do the keys of `[`, `]` and `;`. The drive selected or
 enabled is the default. The signals survive a power cycle of the device (Home),
-as the computer's would; Ctrl+Home puts them back to the defaults. The Status
-pane shows the cylinder and the side as the firmware sees them, and, as Floppy,
-the image mounted; the firmware's display shows them as on the device, and the
-beeper sounds each step, unless `step-volume` is 0.
+as the computer's would; Ctrl+Home or a change of the FDD type puts them back
+to the defaults. The Status pane shows the drive as the firmware sees it,
+labeled with the mode that the firmware detected, `Shugart` or `Apple2`: the
+cylinder and the side, and, as Floppy, the image mounted; the firmware's
+display shows them as on the device, and the beeper sounds each step, unless
+`step-volume` is 0. The firmware's banner, shown while no USB drive is in, ends
+in `A2` in the Apple2 mode.
 
 The firmware's own floppy code, `src/floppy.c` with what it includes, runs in
 ffemu against models of the pins, of their EXTI interrupts and of the timer
@@ -346,11 +365,12 @@ The firmware's console output (normally available in debug builds on the
 Gotek's UART pins) is shown in the Console pane at the bottom, among ffemu's
 own lines, which start with `ffemu:`, and also written to
 `${XDG_STATE_HOME:-~/.local/state}/ffemu-shugart/console.log`, in
-`ffemu-apple2/` for `ffemu-apple2` (all file paths are shown at the bottom of
-the respective panes). The file is recreated on every start and power cycle;
-the previous one is kept as `console.bak`, replacing the one before it. A reset
-that the firmware does by itself is no power cycle: the file and the pane go on
-after a green line `======= Firmware reset =======`.
+`ffemu-apple2/` and `ffemu-multi/` for the other two programs (all file paths
+are shown at the bottom of the respective panes). The file is recreated on
+every start and power cycle; the previous one is kept as `console.bak`,
+replacing the one before it. A reset that the firmware does by itself is no
+power cycle: the file and the pane go on after a green line
+`======= Firmware reset =======`.
 
 A fault, such as a write through a bad pointer, ends ffemu with a report on
 standard error and at the end of the console log: the signal, the thread
@@ -373,11 +393,11 @@ test the report.
 
 The ffemu app settings (not to be confused with the Gotek settings in the flash
 memory or on the USB drive's `FF.CFG`) are stored in a file:
-`${XDG_CONFIG_HOME:-~/.config}/ffemu-shugart/ffemurc`, in `ffemu-apple2/` for
-`ffemu-apple2`, holds `name = value` lines; a `#` starts a comment line. ffemu
-writes it with the defaults, and a comment on each setting, when it does not
-exist, and writes a setting changed from the keyboard back into it, keeping the
-other lines as they are.
+`${XDG_CONFIG_HOME:-~/.config}/ffemu-shugart/ffemurc`, in `ffemu-apple2/` and
+`ffemu-multi/` for the other two programs, holds `name = value` lines; a `#`
+starts a comment line. ffemu writes it with the defaults, and a comment on each
+setting, when it does not exist, and writes a setting changed from the keyboard
+back into it, keeping the other lines as they are.
 
 When ffemu has written the file anew and runs in a terminal, it first says
 where it runs, which file it wrote, where the console log goes and which folder
@@ -473,9 +493,11 @@ to standard output, which is how it can be tested without a terminal:
 The commands are `key <action>`, the action being `select`, `left`, `right`,
 `cw`, `ccw`, `remove`, `insert`, `reset` (Home), `relaunch` (Ctrl+Home), `quit`
 or `latch`, or on the floppy interface `sel`, `write`, `motor`, `dir`, `step`
-or `side` for Shugart, and `sel`, `write`, `phase-in`, `phase-out` or `release`
-for Apple2, `usb-fat <fat32|fat16>`, which sets the file system of a drive made
-from a directory and inserts such a drive again as the Externals dialog does,
+or `side` for Shugart, and `sel`, `write`, `phase-in`, `phase-out` or
+`release` for Apple2, `fdd-type <shugart|apple2>`, which in `ffemu-multi` sets
+the FDD type and power-cycles the device as the Externals dialog does,
+`usb-fat <fat32|fat16>`, which sets the file system of a drive made from a
+directory and inserts such a drive again as the Externals dialog does,
 `sleep <ms>`, `dump` (the display as text: an LCD as its rows of characters
 between bars, a 7-segment display as its digits drawn with `_` and `|` in
 three rows, a lit point as `.`), `log` (the firmware's console output so far),
@@ -526,8 +548,10 @@ with `FFEMU_CLOCK=host` set on the host's.
   interface needs: GPIO inputs for the buttons, the rotary encoder and the
   floppy interface, with their EXTI interrupts as AFIO routes them, the two
   GPIO lines of the LED display, TIM2 capturing STEP, the one-shot timer of
-  `src/timer.c`, and the I2C master with its DMA channel. The I2C bus also runs
-  on a thread of its own, beside the firmware, as the hardware does, so that an
+  `src/timer.c`, and the I2C master with its DMA channel. The floppy signals go
+  to the pins of the FDD type in use: STEP and DIR, or the four stepper phases
+  on the release's pins, PA10, PA9, PB0 and PA1. The I2C bus also runs on a
+  thread of its own, beside the firmware, as the hardware does, so that an
   interrupt handler that waits for the bus is released whatever the firmware's
   thread is doing.
 - `stubs.c`: stand-ins for MCU bring-up, the serial console, the configuration
