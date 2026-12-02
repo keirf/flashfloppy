@@ -1,6 +1,7 @@
 """Every dialog of each program drawn by the check-dialogs command, in each
 focus and state: no part of a dialog drawn over another part, or over the
-dialog's frame."""
+dialog's frame, and no Flash mem dialog wider than 97 columns or higher than
+49 rows."""
 
 import unittest
 
