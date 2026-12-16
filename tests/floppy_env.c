@@ -26,6 +26,7 @@ uint8_t mcu_package = MCU_QFN32;
 uint8_t has_kc30_header = 1;
 uint32_t board_rotary_exti_mask;
 unsigned int nr_speaker_pulses;
+bool_t wdata_reloads_late;
 
 /*
  * Clock.
@@ -231,6 +232,7 @@ void board_reset(void)
         emu_gpio[i].idr = 0xffff;
     board_id = BRDREV_Gotek_standard;
     nr_speaker_pulses = 0;
+    wdata_reloads_late = FALSE;
 }
 
 void pin_set(unsigned int port, unsigned int pin, bool_t high)
@@ -405,6 +407,13 @@ static uint16_t *wdata_ring(void)
     return (uint16_t *)p;
 }
 
+/* Samples left in the ring, as DMA counts them. */
+static uint32_t wdata_count(unsigned int prod)
+{
+    prod %= WDATA_RING;
+    return ((prod == 0) && wdata_reloads_late) ? 0 : WDATA_RING - prod;
+}
+
 void host_write(uint32_t start, const uint8_t *cells, uint32_t nr_cells,
                 unsigned int ticks, unsigned int jitter)
 {
@@ -434,12 +443,12 @@ void host_write(uint32_t start, const uint8_t *cells, uint32_t nr_cells,
         t = (i + 1) * ticks + j;
         ring[prod++ % WDATA_RING] = t;
         if ((prod % 128) == 0) {
-            *cndtr = WDATA_RING - (prod % WDATA_RING);
+            *cndtr = wdata_count(prod);
             irq_raise(DMA1_CH2_IRQ);
             run_until(t0 + TIMER_TO_CLOCK(t));
         }
     }
-    *cndtr = WDATA_RING - (prod % WDATA_RING);
+    *cndtr = wdata_count(prod);
     irq_raise(DMA1_CH2_IRQ);
     run_until(t0 + TIMER_TO_CLOCK(nr_cells * ticks));
     pin_set(PB, WGATE_PIN, TRUE);

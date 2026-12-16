@@ -96,6 +96,9 @@ void clock_run_ms(unsigned int ms);
 void irqs_run(void);
 void irq_raise(unsigned int x);
 extern unsigned int nr_speaker_pulses;
+/* At the end of the WDATA ring, host_write() leaves DMA's count of samples at
+ * 0 until the next one, in place of reloading it at once. */
+extern bool_t wdata_reloads_late;
 
 /* The floppy code booted for the target's host, a Shugart host or an Apple2
  * host whose stepper phases are at rest, and the drive selected. */
