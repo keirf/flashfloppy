@@ -44,6 +44,15 @@ struct dma_ring {
 static struct dma_ring *dma_rd; /* RDATA DMA buffer */
 static struct dma_ring *dma_wr; /* WDATA DMA buffer */
 
+/* Index into a DMA ring's buf[] of the channel whose CNDTR is @cndtr. At the
+ * end of the ring CNDTR can be read as 0, before it reloads; masking the
+ * return value ensures that this is correctly interpreted as index 0. */
+static uint16_t dma_ring_idx(uint32_t cndtr)
+{
+    const unsigned int bufsz = ARRAY_SIZE(dma_rd->buf);
+    return (bufsz - cndtr) & (bufsz - 1);
+}
+
 /* Statically-allocated floppy drive state. Tracks head movements and 
  * side changes at all times, even when the drive is empty. */
 static struct drive {
@@ -365,7 +374,7 @@ static void wdata_stop(void)
 
     /* Remember where this write's DMA stream ended. */
     write = get_write(image, image->wr_prod);
-    write->dma_end = ARRAY_SIZE(dma_wr->buf) - dma_wdata.cndtr;
+    write->dma_end = dma_ring_idx(dma_wdata.cndtr);
     image->wr_prod++;
 
 #if TARGET == TARGET_shugart || TARGET == TARGET_apple2
@@ -582,7 +591,7 @@ static void IRQ_rdata_dma(void)
         return;
 
     /* Find out where the DMA engine's consumer index has got to. */
-    dmacons = ARRAY_SIZE(dma_rd->buf) - dma_rdata.cndtr;
+    dmacons = dma_ring_idx(dma_rdata.cndtr);
 
     /* Check for DMA catching up with the producer index (underrun). */
     if (((dmacons < dma_rd->cons)
@@ -627,7 +636,7 @@ static void IRQ_rdata_dma(void)
         /* Ticks left in current sample. */
         ticks = tim_rdata->arr - tim_rdata->cnt;
         /* Index of next sample. */
-        dmacons = ARRAY_SIZE(dma_rd->buf) - dma_rdata.cndtr;
+        dmacons = dma_ring_idx(dma_rdata.cndtr);
         /* If another sample was loaded meanwhile, try again for a consistent
          * snapshot. */
         if (dmacons == dma_rd->cons)
@@ -663,7 +672,7 @@ static void IRQ_wdata_dma(void)
         return;
 
     /* Find out where the DMA engine's producer index has got to. */
-    prod = ARRAY_SIZE(dma_wr->buf) - dma_wdata.cndtr;
+    prod = dma_ring_idx(dma_wdata.cndtr);
 
     /* Check if we are processing the tail end of a write. */
     barrier(); /* interrogate peripheral /then/ check for write-end. */

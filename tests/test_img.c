@@ -312,6 +312,29 @@ TEST(img_write_flux)
     CHECK_MEM(file, img, sizeof(file));
 }
 
+/* The same when the floppy code finds DMA's count at 0 at the end of the WDATA
+ * ring, not yet reloaded: taken as an index past the end of the ring, it
+ * would leave the WDATA IRQ in an endless loop. */
+TEST(img_write_flux_ring_end)
+{
+    unsigned int r;
+
+    drive_reset();
+    make_img(&pc720);
+    drive_add("PC720.IMG", img, img_size(&pc720));
+    floppy_boot();
+    wdata_reloads_late = TRUE;
+    floppy_insert_image("PC720.IMG");
+
+    floppy_head(10, 1);
+    for (r = 1; r <= 9; r++)
+        host_write_sector(&pc720, 10, 1, r);
+    floppy_cancel();
+    CHECK(!log_has("Bad CRC"));
+    CHECK_EQ(drive_get("PC720.IMG", file, sizeof(file)), sizeof(file));
+    CHECK_MEM(file, img, sizeof(file));
+}
+
 /*
  * HFE: bit cells written as they come, LSB first in the file.
  */
