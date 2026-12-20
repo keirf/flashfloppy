@@ -103,6 +103,8 @@ static FATFS fatfs;
 static bool_t mounted;
 /* The sectors of another drive, mounted in place of the one in RAM. */
 static int (*other_read)(void *buf, unsigned long sec, unsigned int count);
+/* Sectors written before the drive is cut off; none counted if 0. */
+static unsigned int writes_left;
 
 static void put16(uint8_t *p, unsigned int v)
 {
@@ -122,14 +124,20 @@ static void put_fat(unsigned int clus, unsigned int v)
     put16(&drive[(FAT_START+FAT_SECS)*SECSZ + clus*2], v);
 }
 
+void drive_remount(void)
+{
+    if (mounted)
+        f_mount(NULL, "", 0);
+    mounted = FALSE;
+    writes_left = 0;
+    volume_cache_destroy();
+}
+
 void drive_reset(void)
 {
     uint8_t *b = drive;
 
-    if (mounted)
-        f_mount(NULL, "", 0);
-    mounted = FALSE;
-    volume_cache_destroy();
+    drive_remount();
     other_read = NULL;
 
     memset(drive, 0, DATA_START * SECSZ);
@@ -174,6 +182,9 @@ static unsigned int add_file(const char *name, const void *data,
 
     if ((nr_files == ROOT_ENTS) || (next_clus + span > NR_CLUS + 2))
         ft_abort(__FILE__, __LINE__, "drive full adding %s", name);
+
+    /* FatFS may hold the sectors changed here: it mounts the drive anew. */
+    drive_remount();
 
     /* The 8.3 name, in capitals and padded with blanks. */
     memset(ent, ' ', 11);
@@ -243,6 +254,28 @@ uint32_t drive_get(const char *name, void *buf, uint32_t max)
     return nr;
 }
 
+bool_t drive_has(const char *name)
+{
+    FILINFO fno;
+
+    drive_mount();
+    return f_stat(name, &fno) == FR_OK;
+}
+
+void drive_cut_after(unsigned int nr)
+{
+    writes_left = nr + 1;
+}
+
+void drive_rename(const char *from, const char *to)
+{
+    FRESULT fr;
+
+    drive_mount();
+    if ((fr = f_rename(from, to)) != FR_OK)
+        ft_abort(__FILE__, __LINE__, "f_rename(%s) gave %d", from, fr);
+}
+
 FATFS *drive_mount_from(int (*read)(void *buf, unsigned long sec,
                                     unsigned int count))
 {
@@ -284,7 +317,14 @@ static DRESULT drive_write(
         return RES_WRPRT;
     if (pdrv || (sector + count > DRIVE_SECS))
         return RES_PARERR;
-    memcpy(&drive[sector * SECSZ], buff, count * SECSZ);
+    for (; count != 0; count--, sector++, buff += SECSZ) {
+        if (writes_left != 0) {
+            if (writes_left == 1)
+                return RES_NOTRDY;
+            writes_left--;
+        }
+        memcpy(&drive[sector * SECSZ], buff, SECSZ);
+    }
     return RES_OK;
 }
 
@@ -407,7 +447,11 @@ static int mount_fn(void *arg)
     return 0;
 }
 
-static FRESULT mount(const char *name, bool_t fast_seek)
+#define MOUNT_fast_seek (1u<<0)
+#define MOUNT_no_dir    (1u<<1)
+#define MOUNT_ro        (1u<<2)
+
+static FRESULT mount(const char *name, unsigned int flags)
 {
     const char *dot = strrchr(name, '.');
     unsigned int i;
@@ -418,11 +462,13 @@ static FRESULT mount(const char *name, bool_t fast_seek)
     if ((fr = f_open(&f, name, FA_READ)) != FR_OK)
         ft_abort(__FILE__, __LINE__, "f_open(%s) gave %d", name, fr);
     memset(&slot, 0, sizeof(slot));
-    slot.attributes = f.obj.attr;
+    slot.attributes = f.obj.attr | ((flags & MOUNT_ro) ? AM_RDO : 0);
     slot.firstCluster = f.obj.sclust;
     slot.size = f.obj.objsize;
-    slot.dir_sect = f.dir_sect;
-    slot.dir_ptr = f.dir_ptr;
+    if (!(flags & MOUNT_no_dir)) {
+        slot.dir_sect = f.dir_sect;
+        slot.dir_ptr = f.dir_ptr;
+    }
     f_close(&f);
     snprintf(slot.name, sizeof(slot.name), "%s", name);
     if (dot != NULL) {
@@ -440,7 +486,7 @@ static FRESULT mount(const char *name, bool_t fast_seek)
     im->bufs.write_data.len = sizeof(staging);
     im->bufs.read_data = im->bufs.write_data;
 
-    if (!fast_seek)
+    if (!(flags & MOUNT_fast_seek))
         return F_call_cancellable(mount_fn, NULL);
 
     cltbl[0] = ARRAY_SIZE(cltbl);
@@ -453,12 +499,22 @@ static FRESULT mount(const char *name, bool_t fast_seek)
 
 FRESULT image_mount(const char *name)
 {
-    return mount(name, FALSE);
+    return mount(name, 0);
 }
 
 FRESULT image_mount_fast_seek(const char *name)
 {
-    return mount(name, TRUE);
+    return mount(name, MOUNT_fast_seek);
+}
+
+FRESULT image_mount_no_dir(const char *name)
+{
+    return mount(name, MOUNT_no_dir);
+}
+
+FRESULT image_mount_ro(const char *name)
+{
+    return mount(name, MOUNT_ro);
 }
 
 struct slot *image_slot(void)

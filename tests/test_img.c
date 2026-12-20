@@ -1,9 +1,9 @@
 /*
  * test_img.c
  *
- * Raw sector images, of IBM PC floppies, TR-DOS disks and JVC images: the
- * MFM tracks they stream, decoded back into sectors and compared with the
- * image, and sectors written to them.
+ * Raw sector images, of IBM PC floppies, TR-DOS disks and JVC images, and
+ * ImageDisk images: the FM and MFM tracks they stream, decoded back into
+ * sectors and compared with the image, and sectors written to them.
  *
  * Written & released by Mike Shevchenko <mike.shevchenko@gmail.com>
  *
@@ -90,47 +90,61 @@ static uint16_t mfm_word(uint32_t i)
     return w;
 }
 
-/* The sectors of a track of @nr_cells cells: after each sync of three A1
- * with a missing clock, cells 4489, an ID or a data mark. */
-static unsigned int mfm_decode(uint32_t nr_cells)
+/* The sectors of a track of @nr_cells cells: an ID or a data mark after each
+ * sync, in MFM three A1 with a missing clock, cells 4489, and in FM the mark
+ * itself, its clock C7. */
+static unsigned int track_decode(uint32_t nr_cells, bool_t fm)
 {
     struct sector *s = NULL;
     uint8_t buf[4 + 1024 + 2];
-    unsigned int nr = 0, i, len;
-    uint32_t pos;
+    unsigned int nr = 0, i, len, pre = fm ? 0 : 3;
+    uint32_t pos, mark;
 
     for (pos = 0; pos + 48 + 16 < nr_cells; pos++) {
-        if ((mfm_word(pos) != 0x4489) || (mfm_word(pos + 16) != 0x4489)
-            || (mfm_word(pos + 32) != 0x4489))
-            continue;
-        memset(buf, 0xa1, 3);
-        buf[3] = mfm_byte(pos + 48);
-        if ((buf[3] == 0xfe) && (nr < MAX_SECS)) {
-            len = 4 + 4 + 2;
-            for (i = 4; i < len; i++)
-                buf[i] = mfm_byte(pos + 48 + (i - 3) * 16);
+        if (fm) {
+            if ((mfm_word(pos) != fm_sync(0xfe, FM_SYNC_CLK))
+                && (mfm_word(pos) != fm_sync(0xfb, FM_SYNC_CLK)))
+                continue;
+            mark = pos;
+        } else {
+            if ((mfm_word(pos) != 0x4489) || (mfm_word(pos + 16) != 0x4489)
+                || (mfm_word(pos + 32) != 0x4489))
+                continue;
+            mark = pos + 48;
+        }
+        memset(buf, 0xa1, pre);
+        buf[pre] = mfm_byte(mark);
+        if ((buf[pre] == 0xfe) && (nr < MAX_SECS)) {
+            len = pre + 1 + 4 + 2;
+            for (i = pre + 1; i < len; i++)
+                buf[i] = mfm_byte(mark + (i - pre) * 16);
             if (crc16_ccitt(buf, len, 0xffff) != 0)
                 continue;
             s = &secs[nr++];
-            s->c = buf[4];
-            s->h = buf[5];
-            s->r = buf[6];
-            s->n = buf[7];
+            s->c = buf[pre + 1];
+            s->h = buf[pre + 2];
+            s->r = buf[pre + 3];
+            s->n = buf[pre + 4];
             s->data_ok = FALSE;
-        } else if ((buf[3] == 0xfb) && (s != NULL) && (s->n <= 3)) {
-            len = 4 + (128 << s->n) + 2;
-            for (i = 4; i < len; i++)
-                buf[i] = mfm_byte(pos + 48 + (i - 3) * 16);
+        } else if ((buf[pre] == 0xfb) && (s != NULL) && (s->n <= 3)) {
+            len = pre + 1 + (128 << s->n) + 2;
+            for (i = pre + 1; i < len; i++)
+                buf[i] = mfm_byte(mark + (i - pre) * 16);
             s->data_ok = (crc16_ccitt(buf, len, 0xffff) == 0);
-            s->data_cell = pos + 48 + 16;
-            memcpy(s->data, &buf[4], 128 << s->n);
+            s->data_cell = mark + 16;
+            memcpy(s->data, &buf[pre + 1], 128 << s->n);
             s = NULL;
         } else {
             continue;
         }
-        pos += 48 + (len - 3) * 16 - 1;
+        pos = mark + (len - pre) * 16 - 1;
     }
     return nr;
+}
+
+static unsigned int mfm_decode(uint32_t nr_cells)
+{
+    return track_decode(nr_cells, FALSE);
 }
 
 /* Checks that track @cyl, @head streams each of its sectors once, with the
@@ -210,14 +224,64 @@ static uint32_t make_dam_write(uint8_t *w, const uint8_t *data,
     return pos;
 }
 
+/* The 16 FM cells of byte @b with clock @clk. */
+static void put_fm(uint8_t *w, uint32_t *pos, uint8_t b, uint8_t clk)
+{
+    uint16_t cells = fm_sync(b, clk);
+    w[*pos/8] = cells >> 8;
+    w[*pos/8 + 1] = cells;
+    *pos += 16;
+}
+
+/* An FM data field as a controller writes it after a sector's ID: 6 bytes
+ * 00, the mark FB with clock C7, the data, its CRC, then gap bytes. */
+static uint32_t make_fm_dam_write(uint8_t *w, const uint8_t *data,
+                                  unsigned int len)
+{
+    uint32_t pos = 0;
+    unsigned int i;
+    uint16_t crc;
+
+    for (i = 0; i < 6; i++)
+        put_fm(w, &pos, 0x00, 0xff);
+    put_fm(w, &pos, 0xfb, FM_SYNC_CLK);
+    for (i = 0; i < len; i++)
+        put_fm(w, &pos, data[i], 0xff);
+    crc = crc16_ccitt(data, len, FM_DAM_CRC);
+    put_fm(w, &pos, crc >> 8, 0xff);
+    put_fm(w, &pos, crc & 0xff, 0xff);
+    for (i = 0; i < 20; i++)
+        put_fm(w, &pos, 0xff, 0xff);
+    return pos;
+}
+
+/* New contents @p of @size bytes for sector @s, decoded from its track,
+ * and the data field that writes them into @w, in FM if @fm: returns its
+ * length in cells, and in @start the cell where a controller starts it. */
+static uint32_t new_data(const struct sector *s, uint8_t *p,
+                         unsigned int size, bool_t fm, bool_t bad_crc,
+                         uint8_t *w, uint32_t *start)
+{
+    unsigned int i;
+
+    for (i = 0; i < size; i++)
+        p[i] ^= 0xff;
+    if (fm) {
+        /* The data field's 6 bytes 00 come first. */
+        *start = s->data_cell - 7*16;
+        return make_fm_dam_write(w, p, size);
+    }
+    /* The data field's 12 bytes 00 and its mark come first. */
+    *start = s->data_cell - 16*16;
+    return make_dam_write(w, p, size, bad_crc);
+}
+
 /* New contents of sector @r of the track, put into img[] as expected, and
- * the data field that writes them into @w: returns its length in cells, and
- * in @start the cell where a controller starts it. */
+ * the data field that writes them, as new_data(). */
 static uint32_t new_sector(const struct geom *g, unsigned int cyl,
                            unsigned int head, unsigned int r, bool_t bad_crc,
                            uint8_t *w, uint32_t *start)
 {
-    uint8_t *p = sector(g, cyl, head, r);
     unsigned int i, len, nr;
 
     len = image_stream(cyl*2 + head, cells, sizeof(cells));
@@ -225,11 +289,8 @@ static uint32_t new_sector(const struct geom *g, unsigned int cyl,
     for (i = 0; (i < nr) && (secs[i].r != r); i++)
         continue;
     REQUIRE(i < nr);
-    for (len = 0; len < g->size; len++)
-        p[len] ^= 0xff;
-    /* The data field's 12 bytes 00 and its mark come first. */
-    *start = secs[i].data_cell - 16*16;
-    return make_dam_write(w, p, g->size, bad_crc);
+    return new_data(&secs[i], sector(g, cyl, head, r), g->size, FALSE,
+                    bad_crc, w, start);
 }
 
 static void write_sector(const struct geom *g, unsigned int cyl,
@@ -659,6 +720,492 @@ TEST(trd_write_sectors)
     CHECK_MEM(file, img, img_size(&trd_ds80));
     check_track(&trd_ds80, 41, 1);
     check_track(&trd_ds80, 0, 0);
+}
+
+/*
+ * ImageDisk (IMD): a record for each track, of its mode, sector IDs and
+ * maps of the cylinder and head in them, then each sector's data, whole or
+ * as the one byte that fills it. Mounting expands the latter in the file.
+ */
+
+#define IMD_CYL_MAP  0x80
+#define IMD_HEAD_MAP 0x40
+#define IMD_SIG "IMD 1.18: 19/12/2026 12:00:00\r\n"
+
+struct imd_trk {
+    uint8_t mode, cyl, head, nr_secs, n; /* head: side, and map flags */
+    uint8_t ids[MAX_SECS], cyls[MAX_SECS], heads[MAX_SECS];
+};
+
+static struct imd_trk imd_trks[2*80];
+static unsigned int imd_nr_trks;
+static uint8_t imd_file[512*1024], imd_back[512*1024];
+static uint32_t imd_sec_off[2*80][MAX_SECS]; /* in the expanded file */
+
+/* Sector @i of track @t: a fill byte for one in three, else steps of 37. */
+static bool_t imd_is_fill(const struct imd_trk *t, unsigned int i)
+{
+    return ((t->cyl + (t->head&1) + i) % 3) == 0;
+}
+
+static void imd_sec_data(const struct imd_trk *t, unsigned int i, uint8_t *p)
+{
+    unsigned int k, sz = 128 << t->n;
+    for (k = 0; k < sz; k++)
+        p[k] = imd_is_fill(t, i) ? t->cyl*16 + i : t->cyl*7 + i*13 + k*37;
+}
+
+/* The file of imd_trks[], with a comment of @comment_len bytes, the fill
+ * sectors compressed if @compress: returns its length. */
+static uint32_t make_imd(uint8_t *f, unsigned int comment_len,
+                         bool_t compress)
+{
+    uint32_t len = strlen(IMD_SIG);
+    unsigned int i, j, sz;
+
+    memcpy(f, IMD_SIG, len);
+    memset(&f[len], 'x', comment_len);
+    len += comment_len;
+    f[len++] = 0x1a;
+    for (i = 0; i < imd_nr_trks; i++) {
+        struct imd_trk *t = &imd_trks[i];
+        sz = 128 << t->n;
+        memcpy(&f[len], t, 5);
+        len += 5;
+        memcpy(&f[len], t->ids, t->nr_secs);
+        len += t->nr_secs;
+        if (t->head & IMD_CYL_MAP) {
+            memcpy(&f[len], t->cyls, t->nr_secs);
+            len += t->nr_secs;
+        }
+        if (t->head & IMD_HEAD_MAP) {
+            memcpy(&f[len], t->heads, t->nr_secs);
+            len += t->nr_secs;
+        }
+        for (j = 0; j < t->nr_secs; j++) {
+            if (compress && imd_is_fill(t, j)) {
+                f[len++] = 2;
+                imd_sec_data(t, j, &f[len]);
+                len++;
+            } else {
+                f[len++] = 1;
+                imd_sec_data(t, j, &f[len]);
+                if (!compress)
+                    imd_sec_off[i][j] = len;
+                len += sz;
+            }
+        }
+    }
+    return len;
+}
+
+/* A track of @nr sectors of size code @n, numbered from @base by @step. */
+static struct imd_trk *imd_add(unsigned int mode, unsigned int cyl,
+                               unsigned int side, unsigned int nr,
+                               unsigned int n, unsigned int base,
+                               unsigned int step)
+{
+    struct imd_trk *t = &imd_trks[imd_nr_trks++];
+    unsigned int i;
+
+    memset(t, 0, sizeof(*t));
+    t->mode = mode;
+    t->cyl = cyl;
+    t->head = side;
+    t->nr_secs = nr;
+    t->n = n;
+    for (i = 0; i < nr; i++) {
+        t->ids[i] = base + (i * step) % nr;
+        t->cyls[i] = cyl;
+        t->heads[i] = side;
+    }
+    return t;
+}
+
+/* An RML 480Z disk: 40 cylinders of two sides, cylinder 0 of 16 FM sectors
+ * of 128 bytes, the rest of 9 MFM sectors of 512 bytes, interleaved 2:1,
+ * and head 0 in the IDs of both sides. */
+static void make_rm480z(void)
+{
+    unsigned int c, h;
+    struct imd_trk *t;
+
+    imd_nr_trks = 0;
+    for (c = 0; c < 40; c++) {
+        for (h = 0; h < 2; h++) {
+            t = (c == 0) ? imd_add(2, c, h, 16, 0, 1, 1)
+                : imd_add(5, c, h, 9, 2, 1, 5);
+            if (h == 1) {
+                t->head |= IMD_HEAD_MAP;
+                memset(t->heads, 0, t->nr_secs);
+            }
+        }
+    }
+}
+
+/* The cells of a revolution of a track of mode @mode at 300rpm, in a whole
+ * number of 32: modes 0-2 are FM, 3-5 MFM, at 500, 300 and 250kbps; a
+ * 300kbps track is the 250kbps disk that ImageDisk read in a 360rpm drive. */
+static uint32_t imd_cells(unsigned int mode)
+{
+    static const unsigned int kbps[3] = { 500, 250, 250 };
+    return ((kbps[mode % 3] * 400 / ((mode < 3) ? 2 : 1)) + 31) & ~31;
+}
+
+/* Checks that track @t streams its sectors in the order recorded, with
+ * their IDs and data, at its data rate. */
+static void check_imd_track(const struct imd_trk *t)
+{
+    static uint8_t data[1024];
+    unsigned int len, nr, i;
+    const struct sector *s;
+
+    len = image_stream(t->cyl*2 + (t->head&1), cells, sizeof(cells));
+    CHECK_EQ(len * 8, imd_cells(t->mode));
+    nr = track_decode(len * 8, t->mode < 3);
+    if (nr != t->nr_secs) {
+        ft_fail(__FILE__, __LINE__, "track %u.%u: %u sectors, not %u",
+                t->cyl, t->head&1, nr, t->nr_secs);
+        return;
+    }
+    for (i = 0; i < nr; i++) {
+        s = &secs[i];
+        if ((s->c != t->cyls[i]) || (s->h != t->heads[i])
+            || (s->r != t->ids[i]) || (s->n != t->n)) {
+            ft_fail(__FILE__, __LINE__, "track %u.%u: sector %u is"
+                    " C%u H%u R%u N%u", t->cyl, t->head&1, i,
+                    s->c, s->h, s->r, s->n);
+            continue;
+        }
+        CHECK(s->data_ok);
+        imd_sec_data(t, i, data);
+        if (!CHECK_MEM(s->data, data, 128 << t->n))
+            ft_fail(__FILE__, __LINE__, "track %u.%u, sector %u",
+                    t->cyl, t->head&1, i);
+    }
+}
+
+TEST(imd_rm480z)
+{
+    uint32_t len, exp_len;
+    unsigned int i;
+
+    drive_reset();
+    make_rm480z();
+    len = make_imd(imd_file, 0, TRUE);
+    drive_add("RM.IMD", imd_file, len);
+    REQUIRE(image_mount("RM.IMD") == FR_OK);
+    CHECK(log_has("IMD: Expanding"));
+    CHECK_EQ(im->nr_cyls, 40);
+    CHECK_EQ(im->nr_sides, 2);
+    exp_len = make_imd(imd_file, 0, FALSE);
+    CHECK_EQ(drive_get("RM.IMD", imd_back, sizeof(imd_back)), exp_len);
+    CHECK_MEM(imd_back, imd_file, exp_len);
+    CHECK(!drive_has("RM.IMD.ffbak"));
+    for (i = 0; i < imd_nr_trks; i++)
+        check_imd_track(&imd_trks[i]);
+
+    /* Mounted again, it has nothing to expand. */
+    ft_fw_log_clear();
+    REQUIRE(image_mount("RM.IMD") == FR_OK);
+    CHECK(!log_has("IMD: Expanding"));
+    check_imd_track(&imd_trks[0]);
+    check_imd_track(&imd_trks[41]);
+}
+
+/* An expansion cut short is done again from the copy of the image left
+ * beside it; a copy left beside an image that is whole is deleted. */
+TEST(imd_expand_again)
+{
+    static uint8_t orig[sizeof(imd_file)];
+    uint32_t len, exp_len, cut;
+
+    make_rm480z();
+    len = make_imd(orig, 0, TRUE);
+    exp_len = make_imd(imd_file, 0, FALSE);
+
+    /* Cut short at its start, its middle, and before its first byte was
+     * written back. */
+    for (cut = 0; cut <= exp_len; cut += exp_len/2) {
+        drive_reset();
+        memcpy(imd_back, imd_file, exp_len);
+        memcpy(imd_back + cut, orig + cut, (cut < len) ? len - cut : 0);
+        imd_back[0] = 0;
+        drive_add("RM.IMD", imd_back, max_t(uint32_t, cut, len));
+        drive_add("RMBAK", orig, len);
+        drive_rename("RMBAK", "RM.IMD.ffbak");
+        ft_fw_log_clear();
+        REQUIRE(image_mount("RM.IMD") == FR_OK);
+        CHECK(log_has("IMD: Expanding again from RM.imd.ffbak"));
+        CHECK_EQ(drive_get("RM.IMD", imd_back, sizeof(imd_back)), exp_len);
+        CHECK_MEM(imd_back, imd_file, exp_len);
+        CHECK(!drive_has("RM.IMD.ffbak"));
+        check_imd_track(&imd_trks[41]);
+    }
+
+    /* Cut short by the power at every point, it is done in the end. */
+    for (cut = 1; ; cut++) {
+        drive_reset();
+        drive_add("RM.IMD", orig, len);
+        drive_cut_after(cut);
+        if (image_mount("RM.IMD") == FR_OK)
+            break;
+        drive_remount();
+        if ((image_mount("RM.IMD") != FR_OK)
+            || (drive_get("RM.IMD", imd_back, sizeof(imd_back)) != exp_len)
+            || memcmp(imd_back, imd_file, exp_len)
+            || drive_has("RM.IMD.ffbak"))
+            ft_abort(__FILE__, __LINE__, "cut after %u sectors", cut);
+    }
+    CHECK(cut > (len + exp_len)/512); /* the copy, then the image */
+
+    /* Cut short while the copy was made, or before it was deleted. */
+    drive_reset();
+    drive_add("RM.IMD", orig, len);
+    drive_add("RMBAK", orig, len/2);
+    drive_rename("RMBAK", "RM.IMD.ffbak");
+    REQUIRE(image_mount("RM.IMD") == FR_OK);
+    CHECK_EQ(drive_get("RM.IMD", imd_back, sizeof(imd_back)), exp_len);
+    CHECK_MEM(imd_back, imd_file, exp_len);
+    CHECK(!drive_has("RM.IMD.ffbak"));
+    drive_reset();
+    drive_add("RM.IMD", imd_file, exp_len);
+    drive_add("RMBAK", orig, len);
+    drive_rename("RMBAK", "RM.IMD.ffbak");
+    ft_fw_log_clear();
+    REQUIRE(image_mount("RM.IMD") == FR_OK);
+    CHECK(!log_has("IMD: Expanding"));
+    CHECK(!drive_has("RM.IMD.ffbak"));
+}
+
+/* Writes new contents to the @i'th sector recorded of track imd_trks[@t],
+ * and puts them into the expanded file imd_file[] as expected. The write
+ * ends a byte after the CRC, as a WD177x's does. */
+static void imd_write(unsigned int t, unsigned int i)
+{
+    static uint8_t w[2*(1024+64)*2];
+    const struct imd_trk *trk = &imd_trks[t];
+    bool_t fm = trk->mode < 3;
+    unsigned int len, nr, sz = 128 << trk->n;
+    uint8_t *p = &imd_file[imd_sec_off[t][i]];
+    uint32_t start, nr_cells;
+
+    len = image_stream(trk->cyl*2 + (trk->head&1), cells, sizeof(cells));
+    nr = track_decode(len * 8, fm);
+    REQUIRE(i < nr);
+    new_data(&secs[i], p, sz, fm, FALSE, w, &start);
+    /* The zeroes and mark (7 bytes in FM, 16 in MFM), the data, its CRC,
+     * one gap byte. */
+    nr_cells = ((fm ? 7 : 16) + sz + 2 + 1) * 16;
+    image_write(trk->cyl*2 + (trk->head&1), start, w, nr_cells);
+}
+
+/* Sectors are written in place, those that were compressed among them. */
+TEST(imd_write_sectors)
+{
+    uint32_t len;
+
+    drive_reset();
+    make_rm480z();
+    len = make_imd(imd_file, 0, TRUE);
+    drive_add("RM.IMD", imd_file, len);
+    REQUIRE(image_mount("RM.IMD") == FR_OK);
+    len = make_imd(imd_file, 0, FALSE);
+
+    REQUIRE(imd_is_fill(&imd_trks[0], 3));
+    imd_write(0, 3); /* FM */
+    imd_write(1, 15); /* FM, side 1 */
+    REQUIRE(imd_is_fill(&imd_trks[2*12+1], 2));
+    imd_write(2*12+1, 2);
+    imd_write(2*39+1, 8);
+    image_sync();
+    CHECK(!log_has("Bad CRC"));
+    CHECK_EQ(drive_get("RM.IMD", imd_back, sizeof(imd_back)), len);
+    CHECK_MEM(imd_back, imd_file, len);
+}
+
+/* A sector of 1024 bytes, its data at no particular alignment in the file,
+ * is written in pieces of whole words; the comment's length puts the first
+ * sector's data just past the start of a 512-byte block, so that its last
+ * piece is shorter than the decoder's lookahead for marks. */
+TEST(imd_write_1k_sectors)
+{
+    unsigned int comment;
+    uint32_t len;
+
+    imd_nr_trks = 0;
+    imd_add(5, 0, 0, 5, 3, 1, 1);
+    imd_add(5, 1, 0, 5, 3, 1, 1);
+    for (comment = 0; comment < 512; comment++) {
+        make_imd(imd_file, comment, FALSE);
+        if ((imd_sec_off[0][0] & 511) - 1 < 64)
+            break;
+    }
+    drive_reset();
+    len = make_imd(imd_file, comment, TRUE);
+    drive_add("1K.IMD", imd_file, len);
+    REQUIRE(image_mount("1K.IMD") == FR_OK);
+    len = make_imd(imd_file, comment, FALSE);
+    REQUIRE((imd_sec_off[0][0] & 511) - 1 < 64);
+    REQUIRE((imd_sec_off[1][0] & 3) && (imd_sec_off[0][4] & 3));
+
+    imd_write(0, 0);
+    imd_write(1, 0);
+    imd_write(0, 4);
+    image_sync();
+    CHECK(!log_has("Bad CRC"));
+    CHECK_EQ(drive_get("1K.IMD", imd_back, sizeof(imd_back)), len);
+    CHECK_MEM(imd_back, imd_file, len);
+}
+
+/* A disk of 40 cylinders formatted in an 80-cylinder drive, the IDs of
+ * cylinder 2c naming cylinder c; the odd cylinders unformatted, recorded at
+ * 500kbps with no sectors, or not recorded at all. A track read at 300kbps
+ * of a copy-protected disk has two sectors of one number, their IDs of two
+ * heads. The header's comment is longer than the firmware reads at once. */
+TEST(imd_maps)
+{
+    struct imd_trk *t;
+    unsigned int c, len, nr;
+
+    drive_reset();
+    imd_nr_trks = 0;
+    for (c = 0; c < 80; c += 2) {
+        t = imd_add(5, c, 0, 9, 2, 1, 1);
+        t->head |= IMD_CYL_MAP;
+        memset(t->cyls, c/2, t->nr_secs);
+        if (c < 40)
+            imd_add(3, c+1, 0, 0, 2, 1, 1);
+    }
+    t = imd_add(4, 0, 1, 10, 2, 1, 1);
+    t->head |= IMD_HEAD_MAP;
+    t->ids[9] = 8; /* a second sector 8, of head 0 */
+    t->heads[9] = 0;
+    len = make_imd(imd_file, 1500, TRUE);
+    drive_add("MAPS.IMD", imd_file, len);
+    REQUIRE(image_mount("MAPS.IMD") == FR_OK);
+    CHECK_EQ(im->nr_cyls, 79);
+    CHECK_EQ(im->nr_sides, 2);
+    check_imd_track(&imd_trks[0]); /* cylinder 0 */
+    check_imd_track(&imd_trks[1]); /* 1: no sectors */
+    check_imd_track(&imd_trks[40]); /* 40 */
+    check_imd_track(&imd_trks[imd_nr_trks-1]); /* 0, side 1 */
+    len = image_stream(41*2, cells, sizeof(cells)); /* not recorded */
+    nr = mfm_decode(len * 8);
+    CHECK_EQ(nr, 0);
+}
+
+/* What the firmware cannot serve: a sector record with no data, a table of
+ * sector sizes; and a compressed image on a drive with no room to expand
+ * it, which is left as it was. */
+TEST(imd_unsupported)
+{
+    uint32_t len, clus;
+    DWORD free;
+    FATFS *fs;
+
+    drive_reset();
+    imd_nr_trks = 0;
+    imd_add(5, 0, 0, 9, 2, 1, 1);
+    len = make_imd(imd_file, 0, FALSE);
+    imd_file[imd_sec_off[0][4] - 1] = 0;
+    drive_add("NODATA.IMD", imd_file, imd_sec_off[0][4]);
+    CHECK_EQ(image_mount("NODATA.IMD"), FR_BAD_IMAGE);
+    CHECK(log_has("IMD: Unsupported sector record type 0"));
+
+    imd_file[strlen(IMD_SIG) + 1 + 4] = 0xff; /* track 0's size code */
+    drive_add("SIZES.IMD", imd_file, len);
+    CHECK_EQ(image_mount("SIZES.IMD"), FR_BAD_IMAGE);
+    CHECK(log_has("IMD: Unsupported track record"));
+
+    drive_reset();
+    make_rm480z();
+    len = make_imd(imd_file, 0, TRUE);
+    drive_add("RM.IMD", imd_file, len);
+    drive_fill("FULL.BIN");
+    CHECK_EQ(image_mount("RM.IMD"), FR_DISK_FULL);
+    CHECK_EQ(drive_get("RM.IMD", imd_back, sizeof(imd_back)), len);
+    CHECK_MEM(imd_back, imd_file, len);
+    CHECK(!drive_has("RM.IMD.ffbak"));
+
+    /* Room for the copy, but not for the image expanded. */
+    drive_reset();
+    drive_add("RM.IMD", imd_file, len);
+    REQUIRE(drive_has("RM.IMD")); /* mounts the drive */
+    REQUIRE(f_getfree("", &free, &fs) == FR_OK);
+    clus = fs->csize * 512;
+    drive_reset();
+    drive_add("RM.IMD", imd_file, len);
+    drive_add("PAD.BIN", NULL, (free - (len + clus - 1) / clus - 1) * clus);
+    CHECK_EQ(image_mount("RM.IMD"), FR_DISK_FULL);
+    CHECK_EQ(drive_get("RM.IMD", imd_back, sizeof(imd_back)), len);
+    CHECK_MEM(imd_back, imd_file, len);
+    CHECK(!drive_has("RM.IMD.ffbak"));
+}
+
+/* A compressed image that cannot be expanded is served as it is, and
+ * read-only: write-protected, mounted with no directory entry (as HxC mode
+ * and autoboot mount it), or of a name too long for a copy beside it. */
+TEST(imd_read_only)
+{
+    static const char *why[] = {
+        "R/O", "not mounted from its folder", "name too long" };
+    static char name[FF_MAX_LFN + 1], msg[80];
+    uint32_t len;
+    unsigned int i, how;
+
+    /* The longest name FatFS takes. */
+    memset(name, 'L', sizeof(name));
+    strcpy(&name[FF_MAX_LFN - 4], ".IMD");
+
+    make_rm480z();
+    len = make_imd(imd_file, 0, TRUE);
+    for (how = 0; how < 3; how++) {
+        drive_reset();
+        drive_add("RM.IMD", imd_file, len);
+        if (how == 2)
+            drive_rename("RM.IMD", name);
+        ft_fw_log_clear();
+        REQUIRE(((how == 0) ? image_mount_ro("RM.IMD")
+                 : (how == 1) ? image_mount_no_dir("RM.IMD")
+                 : image_mount(name)) == FR_OK);
+        snprintf(msg, sizeof(msg), "IMD: Compressed sectors, served"
+                 " read-only: %s\n", why[how]);
+        CHECK(log_has(msg));
+        CHECK(im->disk_handler->write_track == NULL);
+        for (i = 0; i < imd_nr_trks; i++)
+            check_imd_track(&imd_trks[i]);
+        CHECK_EQ(drive_get((how == 2) ? name : "RM.IMD", imd_back,
+                           sizeof(imd_back)), len);
+        CHECK_MEM(imd_back, imd_file, len);
+        if (how != 2)
+            CHECK(!drive_has("RM.IMD.ffbak"));
+    }
+
+    /* The longest name with room for its copy's: expanded as ever. One
+     * longer is served read-only. */
+    for (i = 0; i < 2; i++) {
+        memset(name, 'L', sizeof(name));
+        strcpy(&name[FF_MAX_LFN - strlen(".imd.ffbak") + i], ".IMD");
+        drive_reset();
+        drive_add("RM.IMD", imd_file, len);
+        drive_rename("RM.IMD", name);
+        ft_fw_log_clear();
+        REQUIRE(image_mount(name) == FR_OK);
+        CHECK_EQ(log_has("IMD: Expanding compressed sectors"), !i);
+        CHECK_EQ(log_has("served read-only: name too long"), i);
+        CHECK_EQ(im->disk_handler->write_track != NULL, !i);
+    }
+
+    /* Expanded, it is written as ever. */
+    len = make_imd(imd_file, 0, FALSE);
+    drive_reset();
+    drive_add("RM.IMD", imd_file, len);
+    drive_rename("RM.IMD", name);
+    REQUIRE(image_mount(name) == FR_OK);
+    CHECK(im->disk_handler->write_track != NULL);
+    REQUIRE(image_mount_no_dir(name) == FR_OK);
+    CHECK(im->disk_handler->write_track != NULL);
 }
 
 /*

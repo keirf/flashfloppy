@@ -25,6 +25,15 @@ unsigned int drive_add_fragmented(const char *name, const void *data,
 void drive_fill(const char *name);
 /* Reads a file back into @buf: returns its length. */
 uint32_t drive_get(const char *name, void *buf, uint32_t max);
+/* Whether the drive has a file of @name. */
+bool_t drive_has(const char *name);
+/* Lets @nr sectors more be written, then fails every write, as when the
+ * power is cut: until drive_remount(). */
+void drive_cut_after(unsigned int nr);
+/* Mounts the drive again, as after a power cut, with what was written. */
+void drive_remount(void);
+/* Renames a file, as to a long name that drive_add() cannot give. */
+void drive_rename(const char *from, const char *to);
 /* Mounts, until the next drive_reset(), the drive whose sectors @read
  * gives, in place of the one in RAM, read-only: its file system, or NULL
  * if FatFS finds none. */
@@ -39,6 +48,11 @@ FRESULT image_mount(const char *name);
 /* The same, with the fast-seek table of clusters that the floppy code
  * makes for an image. */
 FRESULT image_mount_fast_seek(const char *name);
+/* The same, from a slot with no directory entry, as HxC mode and autoboot
+ * mount an image: the file cannot be resized. */
+FRESULT image_mount_no_dir(const char *name);
+/* The same, write-protected, as FF.CFG's write-protect = yes has it. */
+FRESULT image_mount_ro(const char *name);
 /* The slot of the file mounted last. */
 struct slot *image_slot(void);
 /* The bit cells of one revolution of track @track from the index, MSB

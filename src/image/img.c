@@ -21,6 +21,8 @@ static const struct image_handler *raw_open(struct image *im);
 static const struct image_handler raw_image_handler;
 static const struct image_handler raw_extend_image_handler;
 static const struct image_handler xdf_image_handler;
+static const struct image_handler imd_image_handler;
+static const struct image_handler imd_ro_image_handler;
 static void mfm_prep_track(struct image *im);
 static bool_t mfm_read_track(struct image *im);
 static void fm_prep_track(struct image *im);
@@ -1548,6 +1550,401 @@ static void xdf_setup_track(
     raw_setup_track(im, track, start_pos);
 }
 
+/*
+ * ImageDisk (IMD): an ASCII header ended by 0x1A, then a record for each
+ * track: mode, cylinder, head, number of sectors, size code, the sector IDs,
+ * optional maps of the cylinder and head in each ID, and a data record for
+ * each sector. A data record is a type byte, then the sector's data (type 1)
+ * or one byte that fills it (type 2).
+ *
+ * The file is indexed when opened, so any track is found directly. Type 2
+ * records are first expanded to type 1, so that every sector's data is at a
+ * fixed offset in the file, and is written there. An image that cannot be
+ * expanded (read-only, not mounted from its folder, or of a name too long
+ * for the copy kept while it is) is served as it is, read-only. Other types
+ * (no data, deleted data, data errors) and tables of sector sizes are
+ * refused.
+ */
+
+#define IMD_CYL_MAP  0x80
+#define IMD_HEAD_MAP 0x40
+
+struct imd_trk {
+    uint8_t mode, cyl, head, nr_secs, n;
+};
+
+/* In a track's record offset: the record has type-2 sectors. In a sector's
+ * offset (file_sec_offsets): with the byte that fills the sector, in place
+ * of where its data is. */
+#define IMD_FILL (1u<<31)
+
+struct imd_info {
+    uint32_t hdr_len; /* the header, up to and including its 0x1A */
+    uint32_t grow; /* bytes added by expanding every type-2 record */
+    uint8_t nr_cyls, nr_sides, max_secs;
+};
+
+static unsigned int imd_hdr_len(const struct imd_trk *trk)
+{
+    return sizeof(*trk) + trk->nr_secs * (1 + !!(trk->head & IMD_CYL_MAP)
+                                          + !!(trk->head & IMD_HEAD_MAP));
+}
+
+/* Where imd_scan() notes the offset of each track's record, by cylinder
+ * and side: in the heap's free space, above the read buffer it uses. */
+#define imd_scan_off(im) \
+    ((uint32_t *)((uint8_t *)(im)->bufs.read_data.p + CHUNK_SIZE))
+#define IMD_SCAN_OFF_SZ (255*2*sizeof(uint32_t))
+
+/* Checks file @fp, finds its geometry, and notes the offset of each track's
+ * record at imd_scan_off(). */
+static bool_t imd_scan(struct image *im, FIL *fp, struct imd_info *info)
+{
+    uint8_t *buf = im->bufs.read_data.p, type;
+    uint32_t *trk_off = imd_scan_off(im);
+    FSIZE_t off, sz = f_size(fp);
+    struct imd_trk trk;
+    unsigned int i, len;
+
+    memset(info, 0, sizeof(*info));
+    memset(trk_off, 0, IMD_SCAN_OFF_SZ);
+    if (sz >= IMD_FILL)
+        return FALSE;
+
+    /* "IMD ", then a comment ended by 0x1A. */
+    for (off = 0; ; off += len) {
+        len = min_t(FSIZE_t, sz - off, CHUNK_SIZE);
+        if (len == 0)
+            return FALSE;
+        F_lseek(fp, off);
+        F_read(fp, buf, len, NULL);
+        if ((off == 0) && ((len < 4) || strncmp((char *)buf, "IMD ", 4)))
+            return FALSE;
+        for (i = 0; (i < len) && (buf[i] != 0x1a); i++)
+            continue;
+        if (i < len)
+            break;
+    }
+    off += i + 1;
+    info->hdr_len = off;
+
+    while (off < sz) {
+        if (sz - off < sizeof(trk))
+            return FALSE;
+        F_lseek(fp, off);
+        F_read(fp, &trk, sizeof(trk), NULL);
+        if ((trk.mode > 5) || (trk.cyl == 255) || (trk.n > 6)
+            || (trk.head & ~(IMD_CYL_MAP|IMD_HEAD_MAP|1))) {
+            log("IMD: Unsupported track record at %u\n", off);
+            return FALSE;
+        }
+        if (trk_off[trk.cyl*2 + (trk.head&1)] != 0)
+            return FALSE; /* the same track twice */
+        trk_off[trk.cyl*2 + (trk.head&1)] = off;
+        info->nr_cyls = max_t(uint8_t, info->nr_cyls, trk.cyl+1);
+        info->nr_sides = max_t(uint8_t, info->nr_sides, (trk.head&1)+1);
+        info->max_secs = max_t(uint8_t, info->max_secs, trk.nr_secs);
+        off += imd_hdr_len(&trk);
+        for (i = 0; i < trk.nr_secs; i++) {
+            if (off >= sz)
+                return FALSE;
+            F_lseek(fp, off);
+            F_read(fp, &type, 1, NULL);
+            if (type == 1) {
+                off += 1 + sec_sz(trk.n);
+            } else if (type == 2) {
+                trk_off[trk.cyl*2 + (trk.head&1)] |= IMD_FILL;
+                off += 2;
+                info->grow += sec_sz(trk.n) - 1;
+            } else {
+                log("IMD: Unsupported sector record type %u\n", type);
+                return FALSE;
+            }
+        }
+        if (off > sz)
+            return FALSE;
+    }
+
+    return info->nr_cyls != 0;
+}
+
+/* While an image is expanded, its compressed original is kept beside it as
+ * NAME.IMD.ffbak, from which the image is written anew; the copy is then
+ * deleted. If the expansion is cut short, the next mount does it again. */
+struct imd_bak {
+    FIL file;
+    char name[FF_MAX_LFN + 1];
+};
+
+/* Grows the image file to @sz bytes ahead of writing it, so that it is not
+ * left half written if the volume is full. */
+static bool_t imd_make_room(struct image *im, FSIZE_t sz)
+{
+    FSIZE_t old_sz = f_size(&im->fp);
+
+    im->fp.cltbl = NULL; /* fast seek disallows extending the file */
+    F_lseek(&im->fp, sz);
+    if (f_tell(&im->fp) >= sz)
+        return TRUE;
+    F_lseek(&im->fp, old_sz);
+    F_truncate(&im->fp);
+    F_sync(&im->fp);
+    return FALSE;
+}
+
+/* Writes the image file anew from the copy @bak, scanned into @info, with
+ * every type-2 record expanded to type 1. Its first byte is cleared first
+ * and written last: until then the file is not taken for an IMD. FALSE if
+ * the volume is full. */
+static bool_t imd_expand(struct image *im, FIL *bak,
+                         const struct imd_info *info)
+{
+    uint8_t *buf = im->bufs.read_data.p, x = 0;
+    FSIZE_t sz = f_size(bak) + info->grow;
+    struct imd_trk trk;
+    unsigned int i, nr, len;
+
+    F_lseek(&im->fp, 0);
+    F_write(&im->fp, &x, 1, NULL);
+    F_sync(&im->fp);
+    if (!imd_make_room(im, sz))
+        return FALSE;
+
+    log("IMD: Expanding compressed sectors by %u bytes\n", info->grow);
+    F_lseek(bak, 1);
+    F_lseek(&im->fp, 1);
+    F_copy(&im->fp, bak, info->hdr_len - 1, buf, CHUNK_SIZE);
+    while (f_tell(bak) < f_size(bak)) {
+        F_read(bak, &trk, sizeof(trk), NULL);
+        F_write(&im->fp, &trk, sizeof(trk), NULL);
+        F_copy(&im->fp, bak, imd_hdr_len(&trk) - sizeof(trk),
+               buf, CHUNK_SIZE);
+        for (i = 0; i < trk.nr_secs; i++) {
+            F_read(bak, &x, 1, NULL);
+            if (x == 1) {
+                F_write(&im->fp, &x, 1, NULL);
+                F_copy(&im->fp, bak, sec_sz(trk.n), buf, CHUNK_SIZE);
+                continue;
+            }
+            F_read(bak, &x, 1, NULL);
+            memset(buf, x, CHUNK_SIZE);
+            x = 1;
+            F_write(&im->fp, &x, 1, NULL);
+            for (len = sec_sz(trk.n); len != 0; len -= nr) {
+                nr = min_t(unsigned int, len, CHUNK_SIZE);
+                F_write(&im->fp, buf, nr, NULL);
+            }
+        }
+    }
+    F_truncate(&im->fp);
+    F_sync(&im->fp);
+    x = 'I';
+    F_lseek(&im->fp, 0);
+    F_write(&im->fp, &x, 1, NULL);
+    F_sync(&im->fp);
+    im->slot->size = sz;
+    return TRUE;
+}
+
+/* Expands the image if it has type-2 records, or if an earlier expansion
+ * was cut short, then scans it into @info: FALSE if it is no IMD. If the
+ * image cannot be expanded, @info->grow is left non-zero. A copy
+ * beside an image that is an IMD is stale: it was not finished, or not yet
+ * deleted. Beside one that is not, it is whole. */
+static bool_t imd_prepare(struct image *im, struct imd_info *info)
+{
+    struct imd_bak *bak = im->bufs.write_bc.p;
+    uint8_t x = 'I';
+    bool_t ok, has_name;
+
+    ASSERT(sizeof(*bak) <= im->bufs.write_bc.len);
+    /* An image found other than through its folder (in HxC mode, or to
+     * autoboot) can be neither grown nor given a copy beside it. */
+    has_name = im->fp.dir_ptr
+        && (snprintf(bak->name, sizeof(bak->name), "%s.%s.ffbak",
+                     im->slot->name, im->slot->type) < sizeof(bak->name));
+    ok = imd_scan(im, &im->fp, info);
+
+    if (has_name && (F_try_open(&bak->file, bak->name, FA_READ) == FR_OK)) {
+        if (ok) {
+            F_close(&bak->file);
+            if (!volume_readonly())
+                F_unlink(bak->name);
+        } else {
+            log("IMD: Expanding again from %s\n", bak->name);
+            if ((im->slot->attributes & AM_RDO) || volume_readonly())
+                F_die(FR_WRITE_PROTECTED);
+            if (!imd_scan(im, &bak->file, info))
+                F_die(FR_BAD_IMAGE);
+            if (!imd_expand(im, &bak->file, info))
+                F_die(FR_DISK_FULL);
+            F_close(&bak->file);
+            F_unlink(bak->name);
+            return imd_scan(im, &im->fp, info);
+        }
+    }
+
+    if (!ok || (info->grow == 0))
+        return ok;
+    if ((im->slot->attributes & AM_RDO) || volume_readonly() || !has_name) {
+        log("IMD: Compressed sectors, served read-only: %s\n",
+            !has_name ? (im->fp.dir_ptr ? "name too long"
+                         : "not mounted from its folder") : "R/O");
+        return TRUE;
+    }
+
+    /* The copy, whole, before the image is changed. */
+    F_open(&bak->file, bak->name, FA_CREATE_NEW|FA_READ|FA_WRITE);
+    F_lseek(&bak->file, f_size(&im->fp));
+    if (f_tell(&bak->file) != f_size(&im->fp))
+        goto full;
+    F_lseek(&bak->file, 0);
+    F_lseek(&im->fp, 0);
+    F_copy(&bak->file, &im->fp, f_size(&im->fp), im->bufs.read_data.p,
+           CHUNK_SIZE);
+    F_sync(&bak->file);
+    if (!imd_expand(im, &bak->file, info)) {
+        /* The image is as it was, but for its first byte. */
+        F_lseek(&im->fp, 0);
+        F_write(&im->fp, &x, 1, NULL);
+        F_sync(&im->fp);
+        goto full;
+    }
+    F_close(&bak->file);
+    F_unlink(bak->name);
+    return imd_scan(im, &im->fp, info);
+
+full:
+    F_close(&bak->file);
+    F_unlink(bak->name);
+    F_die(FR_DISK_FULL);
+    return FALSE;
+}
+
+/* Fills the track layout from the track record at @off, or leaves the track
+ * unformatted if @off is 0. */
+static void imd_load_track(struct image *im, uint32_t off)
+{
+    /* Modes 0-2 are FM, 3-5 MFM, at 500, 300 and 250kbps. ImageDisk reads a
+     * 250kbps disk at 300kbps in a 360rpm drive: serve it as the disk it is,
+     * at 250kbps in a 300rpm drive. FM data rates are halved. */
+    const static uint16_t data_rate[] = { 500, 250, 250 };
+    struct raw_trk *trk = im->img.trk_info;
+    struct raw_sec *sec = im->img.sec_info_base;
+    uint8_t *buf = im->bufs.read_data.p, *ids, *cyls, *heads;
+    struct imd_trk *t = (struct imd_trk *)buf;
+    unsigned int i, hdr_len, rec;
+    bool_t fill = !!(off & IMD_FILL);
+    uint8_t r[2] = { 1 };
+
+    off &= ~IMD_FILL;
+    trk->nr_sectors = 0;
+    trk->is_fm = FALSE;
+    trk->data_rate = 0;
+    trk->gap_2 = trk->gap_3 = trk->gap_4a = -1;
+    im->img.trk_off = off;
+    if (off == 0)
+        return;
+
+    F_lseek(&im->fp, off);
+    F_read(&im->fp, t, sizeof(*t), NULL);
+    hdr_len = imd_hdr_len(t);
+    F_read(&im->fp, t + 1, hdr_len - sizeof(*t), NULL);
+
+    trk->nr_sectors = t->nr_secs;
+    trk->is_fm = (t->mode < 3);
+    trk->data_rate = data_rate[t->mode % 3] >> trk->is_fm;
+
+    ids = (uint8_t *)(t + 1);
+    cyls = ids + t->nr_secs;
+    heads = (t->head & IMD_CYL_MAP) ? cyls + t->nr_secs : cyls;
+    for (i = 0; i < t->nr_secs; i++) {
+        sec[i].r = ids[i];
+        sec[i].n = t->n;
+        im->img.sec_cyl[i] = (t->head & IMD_CYL_MAP) ? cyls[i] : t->cyl;
+        im->img.sec_head[i] = (t->head & IMD_HEAD_MAP) ? heads[i]
+            : (t->head & 1);
+    }
+
+    /* Each sector's data, or (on a read-only track with type-2 records)
+     * the byte that fills it. */
+    for (i = 0, rec = hdr_len; i < t->nr_secs; i++) {
+        if (fill) {
+            F_lseek(&im->fp, off + rec);
+            F_read(&im->fp, r, 2, NULL);
+        }
+        if (r[0] == 2) {
+            im->img.file_sec_offsets[i] = IMD_FILL | r[1];
+            rec += 2;
+        } else {
+            im->img.file_sec_offsets[i] = rec + 1;
+            rec += 1 + sec_sz(t->n);
+        }
+    }
+}
+
+/* Moves the offsets of the track records that imd_scan() found into
+ * @trk_off, by track. */
+static void imd_index(struct image *im, uint32_t *trk_off)
+{
+    uint32_t *scan_off = imd_scan_off(im);
+    unsigned int i;
+
+    for (i = 0; i < im->nr_cyls * im->nr_sides; i++)
+        trk_off[i] = scan_off[(i / im->nr_sides)*2 + (i % im->nr_sides)];
+}
+
+const struct image_handler *imd_open(struct image *im)
+{
+    struct imd_info info;
+    struct raw_trk *trk;
+    uint32_t *trk_off;
+    uint8_t *p;
+
+    /* imd_scan() uses heap above the read buffer, which a cache left from
+     * opening the image before (as when it was expanded) may hold. The
+     * cache is set up anew by raw_open(). */
+    volume_cache_destroy();
+    if (!imd_prepare(im, &info))
+        return NULL;
+
+    im->nr_cyls = info.nr_cyls;
+    im->nr_sides = info.nr_sides;
+
+    /* One track layout, filled from each track's record when it is sought,
+     * as are the maps of its sectors' offsets and IDs. Below them, each
+     * track's record offset. */
+    init_track_map(im);
+    trk = add_track_layout(im, info.max_secs, 0);
+    trk->has_iam = TRUE;
+    p = (uint8_t *)align_p(im->img.heap_bottom) - 2*info.max_secs;
+    im->img.sec_cyl = p;
+    im->img.sec_head = p + info.max_secs;
+    im->img.file_sec_offsets = (uint32_t *)align_p(p) - info.max_secs;
+    trk_off = im->img.file_sec_offsets - im->nr_cyls * im->nr_sides;
+    /* imd_index() copies from imd_scan_off(), which must lie below. */
+    check_p((uint8_t *)trk_off - IMD_SCAN_OFF_SZ, im);
+    check_p(trk_off, im);
+    imd_index(im, trk_off);
+
+    imd_load_track(im, trk_off[0]);
+    raw_open(im);
+    return info.grow ? &imd_ro_image_handler : &imd_image_handler;
+}
+
+static void imd_setup_track(
+    struct image *im, uint16_t track, uint32_t *start_pos)
+{
+    uint32_t *trk_off = im->img.heap_bottom;
+    uint8_t cyl = track / (2*im->step);
+    uint8_t side = (track ^ im->hswap) & (im->nr_sides - 1);
+
+    if ((cyl*2 + side) != im->cur_track)
+        imd_load_track(im, trk_off[cyl*im->nr_sides + side]);
+
+    raw_setup_track(im, track, start_pos);
+}
+
 static const struct image_handler raw_image_handler = {
     .setup_track = raw_setup_track,
     .read_track = raw_read_track,
@@ -1568,6 +1965,20 @@ static const struct image_handler xdf_image_handler = {
     .read_track = raw_read_track,
     .rdata_flux = bc_rdata_flux,
     .write_track = raw_write_track,
+};
+
+static const struct image_handler imd_image_handler = {
+    .setup_track = imd_setup_track,
+    .read_track = raw_read_track,
+    .rdata_flux = bc_rdata_flux,
+    .write_track = raw_write_track,
+};
+
+/* Compressed: read-only, as writes go to fixed offsets. */
+static const struct image_handler imd_ro_image_handler = {
+    .setup_track = imd_setup_track,
+    .read_track = raw_read_track,
+    .rdata_flux = bc_rdata_flux,
 };
 
 
@@ -2017,6 +2428,22 @@ static bool_t raw_write_track(struct image *im)
     return flush;
 }
 
+/* The cylinder and head in a sector's ID. */
+static uint8_t sec_cyl(struct image *im, struct raw_sec *sec)
+{
+    if (im->img.sec_cyl)
+        return im->img.sec_cyl[sec - im->img.sec_info];
+    return im->cur_track/2;
+}
+
+static uint8_t sec_head(struct image *im, struct raw_sec *sec)
+{
+    struct raw_trk *trk = im->img.trk;
+    if (im->img.sec_head)
+        return im->img.sec_head[sec - im->img.sec_info];
+    return trk->head ? trk->head-1 : im->cur_track&1;
+}
+
 static void raw_dump_info(struct image *im)
 {
     struct raw_trk *trk = im->img.trk;
@@ -2041,8 +2468,8 @@ static void raw_dump_info(struct image *im)
     printk(" file_layout: %x, img_bps: %u\n", im->img.layout, trk->img_bps);
     for (i = 0; i < trk->nr_sectors; i++) {
         struct raw_sec *sec = &im->img.sec_info[im->img.sec_map[i]];
-        int hd = trk->head ? trk->head-1 : im->cur_track&1;
-        printk("{%u,%u,%u,%u} ", im->cur_track/2, hd, sec->r, sec->n);
+        printk("{%u,%u,%u,%u} ", sec_cyl(im, sec), sec_head(im, sec),
+               sec->r, sec->n);
     }
     if (trk->nr_sectors != 0)
         printk("\n");
@@ -2056,12 +2483,14 @@ static void img_fetch_data(struct image *im)
     struct raw_sec *sec, *s;
     uint8_t sec_i;
     uint16_t off, len;
+    uint32_t fill;
 
     if ((trk->nr_sectors == 0) || (rd->prod != rd->cons))
         return;
 
     sec_i = im->img.sec_map[im->img.trk_sec];
     sec = &im->img.sec_info[sec_i];
+    fill = im->img.file_sec_offsets ? im->img.file_sec_offsets[sec_i] : 0;
 
     if (im->img.file_sec_offsets) {
         off = im->img.file_sec_offsets[sec_i];
@@ -2087,8 +2516,12 @@ static void img_fetch_data(struct image *im)
             im->img.trk_sec = 0;
     }
 
-    F_lseek(&im->fp, im->img.trk_off + off);
-    F_read(&im->fp, buf, len, NULL);
+    if (fill & IMD_FILL) {
+        memset(buf, (uint8_t)fill, len);
+    } else {
+        F_lseek(&im->fp, im->img.trk_off + off);
+        F_read(&im->fp, buf, len, NULL);
+    }
     process_data(im, buf, len);
 
     rd->prod++;
@@ -2394,10 +2827,9 @@ static bool_t mfm_read_track(struct image *im)
                     im->img.decode_pos-1)>>2]];
         switch ((im->img.decode_pos - 1) & 3) {
         case 0: /* IDAM */ {
-            uint8_t c = im->cur_track/2;
-            uint8_t h = trk->head ? trk->head-1 : im->cur_track&1;
             uint8_t idam[8] = { 0xa1, 0xa1, 0xa1, 0xfe,
-                                c, h, sec->r, sec->n };
+                                sec_cyl(im, sec), sec_head(im, sec),
+                                sec->r, sec->n };
             if (bc_space < im->img.idam_sz)
                 return FALSE;
             for (i = 0; i < MFM_GAP_SYNC; i++)
@@ -2607,9 +3039,8 @@ static bool_t fm_read_track(struct image *im)
                     im->img.decode_pos-1)>>2]];
         switch ((im->img.decode_pos - 1) & 3) {
         case 0: /* IDAM */ {
-            uint8_t c = im->cur_track/2;
-            uint8_t h = trk->head ? trk->head-1 : im->cur_track&1;
-            uint8_t idam[5] = { 0xfe, c, h, sec->r, sec->n };
+            uint8_t idam[5] = { 0xfe, sec_cyl(im, sec), sec_head(im, sec),
+                                sec->r, sec->n };
             if (bc_space < im->img.idam_sz)
                 return FALSE;
             for (i = 0; i < FM_GAP_SYNC; i++)
