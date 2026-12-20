@@ -2423,7 +2423,7 @@ static void image_paste(const char *subfolder)
 {
     time_t t;
     uint32_t cur_cdir = fatfs.cdir;
-    int i, baselen, todo, idx, max_idx = -1;
+    int i, baselen, idx, max_idx = -1;
     char *p, *q;
     FIL *nfil;
     bool_t use_basename = FALSE;
@@ -2508,14 +2508,7 @@ static void image_paste(const char *subfolder)
     fatfs_from_slot(&fs->file, slot, FA_READ);
     nfil = arena_alloc(sizeof(*nfil));
     F_open(nfil, fs->buf, FA_CREATE_NEW|FA_WRITE);
-    todo = f_size(&fs->file); 
-    while (todo != 0) {
-        int nr = min_t(int, todo, arena_avail());
-        void *p = arena_alloc(0);
-        F_read(&fs->file, p, nr, NULL);
-        F_write(nfil, p, nr, NULL);
-        todo -= nr;
-    }
+    F_copy(nfil, &fs->file, f_size(&fs->file), arena_alloc(0), arena_avail());
     F_close(nfil);
     fatfs.cdir = cfg.cur_cdir;
     floppy_arena_setup();

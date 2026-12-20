@@ -110,8 +110,11 @@ struct img_image {
     struct raw_trk *trk, *trk_info;
     struct raw_sec *sec_info, *sec_info_base;
     /* If not NULL, replaces the default method for finding sector data. 
-     * Sector data is at trk_off + file_sec_offsets[i]. */
+     * Sector data is at trk_off + file_sec_offsets[i], unless it is filled
+     * by one byte (IMD_FILL in img.c). */
     uint32_t *file_sec_offsets;
+    /* If not NULL, the cylinder and head in each sector's ID. */
+    uint8_t *sec_cyl, *sec_head;
     /* Delay start of track this many bitcells past index. */
     uint32_t track_delay_bc;
     uint16_t gap_4;

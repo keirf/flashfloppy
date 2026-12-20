@@ -15,6 +15,7 @@ image_open_fn adf_open;
 image_open_fn atr_open;
 image_open_fn hfe_open;
 image_open_fn img_open;
+image_open_fn imd_open;
 image_open_fn sf7_open;
 image_open_fn st_open;
 image_open_fn d81_open;
@@ -50,6 +51,7 @@ const struct image_type image_type[] = {
     { "hfe", hfe_open },
     { "img", img_open },
     { "ima", img_open },
+    { "imd", imd_open },
     { "out", img_open },
     { "sf7", sf7_open },
     { "st",  st_open },
