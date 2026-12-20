@@ -1,9 +1,9 @@
 /*
  * test_img.c
  *
- * Raw sector images, of IBM PC floppies and TR-DOS disks: the MFM tracks
- * they stream, decoded back into sectors and compared with the image, and
- * sectors written to them.
+ * Raw sector images, of IBM PC floppies, TR-DOS disks and JVC images: the
+ * MFM tracks they stream, decoded back into sectors and compared with the
+ * image, and sectors written to them.
  *
  * Written & released by Mike Shevchenko <mike.shevchenko@gmail.com>
  *
@@ -531,6 +531,37 @@ TEST(img_mid_track)
  * sides, and the geometry from the disk's info sector, track 0 sector 9,
  * or from the file's size when that holds more.
  */
+
+/* A WD177x ends a write a byte after the data's CRC. A sector that is not
+ * aligned in the file, as after a JVC image's header (of any size), is still
+ * written whole: its last piece within a block may be short. */
+TEST(jvc_write_1k_sectors)
+{
+    static const struct geom jvc_1k = { 40, 1, 5, 1024, -1 };
+    static const uint8_t hdr[5] = { 5, 1, 3, 1, 0 }; /* 5x1K, 1 side */
+    /* The zeroes and mark, the data, its CRC and the gap, two bytes each. */
+    static uint8_t w[2*(16 + 1024 + 2 + 150)], back[5 + 40*5*1024];
+    const struct geom *g = &jvc_1k;
+    uint32_t len = sizeof(hdr) + img_size(g), start, nr_cells;
+    unsigned int r;
+
+    make_img(g);
+    memcpy(file, hdr, sizeof(hdr));
+    memcpy(file + sizeof(hdr), img, img_size(g));
+    drive_reset();
+    drive_add("1K.JVC", file, len);
+    REQUIRE(image_mount("1K.JVC") == FR_OK);
+    for (r = 1; r <= g->secs; r++) {
+        nr_cells = new_sector(g, 0, 0, r, FALSE, w, &start);
+        /* make_dam_write()'s 150 gap bytes, but one. */
+        image_write(0, start, w, nr_cells - 149*16);
+    }
+    image_sync();
+    memcpy(file + sizeof(hdr), img, img_size(g));
+    CHECK_EQ(drive_get("1K.JVC", back, sizeof(back)), len);
+    CHECK_MEM(back, file, len);
+    check_track(g, 0, 0);
+}
 
 static const struct geom trd_ds80 = { 80, 2, 16, 256, 0 };
 static const struct geom trd_ss80 = { 80, 1, 16, 256, 0 };

@@ -1861,7 +1861,9 @@ static bool_t raw_write_track(struct image *im)
     if (flush)
         p = (write->bc_end + 15) / 16;
 
-    while ((int16_t)(p - c) > 128) {
+    /* Searching for a mark needs a lookahead. Sector data does not: its last
+     * piece may be followed by no more than its CRC. */
+    while ((int16_t)(p - c) > (im->img.decode_pos ? 0 : 128)) {
 
         if (im->img.decode_pos == 0) {
 
@@ -1964,7 +1966,9 @@ static bool_t raw_write_track(struct image *im)
 
             if (im->img.decode_data_pos < sec_sz) {
                 unsigned int nr = sec_sz - im->img.decode_data_pos;
-                nr = min_t(unsigned int, nr, CHUNK_SIZE - (off & 511));
+                /* Whole words, for process_data(), even where the data is
+                 * not word-aligned in the file. */
+                nr = min_t(unsigned int, nr, (CHUNK_SIZE - (off & 511)) & ~3);
                 if ((int16_t)(p - c) < nr)
                     break;
 
