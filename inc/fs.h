@@ -24,6 +24,10 @@ void F_write(FIL *fp, const void *buff, UINT btw, UINT *bw);
 void F_sync(FIL *fp);
 void F_lseek(FIL *fp, FSIZE_t ofs);
 void F_truncate(FIL *fp);
+void F_unlink(const TCHAR *path);
+/* Copies @len bytes from @src to @dst, at their file pointers, through
+ * @buf of @buf_sz bytes. */
+void F_copy(FIL *dst, FIL *src, FSIZE_t len, void *buf, UINT buf_sz);
 void F_opendir(DIR *dp, const TCHAR *path);
 void F_closedir(DIR *dp);
 void F_readdir(DIR *dp, FILINFO *fno);

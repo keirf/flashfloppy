@@ -122,6 +122,22 @@ void F_truncate(FIL *fp)
     handle_fr(fr);
 }
 
+void F_unlink(const TCHAR *path)
+{
+    FRESULT fr = f_unlink(path);
+    handle_fr(fr);
+}
+
+void F_copy(FIL *dst, FIL *src, FSIZE_t len, void *buf, UINT buf_sz)
+{
+    UINT nr;
+    for (; len != 0; len -= nr) {
+        nr = min_t(FSIZE_t, len, buf_sz);
+        F_read(src, buf, nr, NULL);
+        F_write(dst, buf, nr, NULL);
+    }
+}
+
 #endif /* !FF_FS_READONLY */
 
 void F_lseek(FIL *fp, FSIZE_t ofs)
