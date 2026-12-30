@@ -2258,6 +2258,13 @@ static int run_floppy(void *_b)
         }
         canary_check();
         assert_volume_connected();
+#if TARGET == TARGET_shugart
+        if (link_get_request(FALSE) == LINK_eject) {
+            /* As if the button was pressed. */
+            *pb = B_SELECT;
+            break;
+        }
+#endif
         t_prev = t_now;
     }
 
@@ -2327,6 +2334,10 @@ static uint8_t menu_wait_button(bool_t twobutton_eject, const char *led_msg)
     while ((b = buttons) == 0) {
         /* Bail if USB disconnects. */
         assert_volume_connected();
+#if TARGET == TARGET_shugart
+        if (cfg.eject_menu && (link_get_request(TRUE) == LINK_insert))
+            return 0;
+#endif
         /* Update the display. */
         delay_ms(1);
         switch (display_type) {
@@ -2658,6 +2669,8 @@ static uint8_t noinline eject_menu(uint8_t b)
 
         /* Wait for any button to be pressed. */
         b = menu_wait_button(twobutton_eject, "EJE");
+        if (b == 0) /* re-insert requested via USB */
+            goto out;
 
         if (b & B_LEFT)
             sel--;

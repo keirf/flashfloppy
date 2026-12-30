@@ -35,7 +35,7 @@ If any of these is not the case then FlashFloppy ignores the file.
 
 | Sector | Written by  | Content                                      |
 |--------|-------------|----------------------------------------------|
-| 0      | the device  | `USBLINK2`. The rest is reserved: write zeros |
+| 0      | the device  | `USBLINK2`, and perhaps a [request](#requests). Fill the rest with zeros |
 | 1      | FlashFloppy | Status                                       |
 | 2 to 7 | FlashFloppy | Settings                                     |
 
@@ -84,9 +84,10 @@ else, or has restarted, or is switched off.
 | `selected`      | `yes` while the host selects the drive                     |
 | `writing`       | `yes` while the host writes                                |
 | `direct-access` | `yes` while the host uses Direct Access mode (HxC)         |
-| `ejected`       | `yes` if the image is ejected on the Gotek                 |
+| `ejected`       | `yes` while the image is ejected, by a button or a request |
 | `error`         | `0`, or the number of the error that the Gotek displays    |
 | `settings`      | Number of the report that came with the current settings   |
+| `request`       | Number of the last [request](#requests) that FlashFloppy has seen, or `0` |
 
 `selected` and `writing` are samples, taken when the report is made. A short
 access can fall between two reports.
@@ -109,6 +110,7 @@ Example:
     ejected = no
     error = 0
     settings = 1
+    request = 0
 
 ### Settings
 
@@ -120,6 +122,36 @@ FlashFloppy writes the settings before its first status report, and again
 whenever they have changed. It always writes them completely before the status
 report whose `settings` refers to them. So a device should read them when that
 number has changed.
+
+### Requests
+
+The device can eject the image, and insert it again, without disconnecting.
+For this it changes sector 0 to
+
+    USBLINK2
+    request = 7 eject
+
+or `insert` instead of `eject`. The line follows the 8 characters `USBLINK2`
+directly, separated by a newline character, and also ends with one.
+
+* Every request needs a number (1 to 4294967295) other than the one before.
+  FlashFloppy fulfils a request once, when it sees a new number. A request
+  which is there already when the device is connected is ignored.
+* FlashFloppy looks for requests four times a second, but not while the host
+  selects the drive or while a write is not finished. Hence a request may take
+  long if the host is busy.
+* Between two tracks the host does not use the drive for a moment, and an
+  Amiga goes on writing for some seconds after a program has finished, with
+  pauses of up to 1.7 seconds. The user's file is broken if the image is ejected
+  then. So a device should not request it before 3 seconds without writes.
+* The status tells the number as `request`, and the effect as `ejected`. The
+  former may come one report earlier.
+* A status without `request` is from a version which does not know requests.
+* `eject` does the same as the button for it. The user can insert the image
+  again with the buttons, or select another one, so the device must keep it
+  available. Before it changes images it must still disconnect.
+* An image which is ejected already remains so. The same goes for `insert`.
+  Unknown words are ignored, but their number is reported.
 
 
 ## 2. Changing settings: `FF.CFG`

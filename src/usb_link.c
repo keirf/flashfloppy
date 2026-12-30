@@ -10,7 +10,8 @@
  */
 
 /* The device asks for reports by placing this file in the root folder:
- *  Sector 0:   Written by the device. Begins with LINK_MAGIC.
+ *  Sector 0:   Written by the device. Begins with LINK_MAGIC, which a line
+ *              "request = number word" may follow.
  *  Sector 1:   Our status.
  *  Sector 2-7: Our settings, by their names and values in FF.CFG.
  * Status and settings are text: A line "name = value" for each item, and
@@ -19,6 +20,7 @@
 #define LINK_FILE  "USBLINK.SYS"
 #define LINK_MAGIC "USBLINK2"
 #define LINK_SECS  8
+#define LINK_REQUEST_SEC  0
 #define LINK_STATUS_SEC   1
 #define LINK_SETTINGS_SEC 2
 
@@ -29,6 +31,8 @@ static struct {
     uint32_t settings_seq; /* Number of last report of settings */
     uint16_t settings_crc; /* CRC of ff_cfg as last reported */
     uint8_t prev[4]; /* What we last reported */
+    time_t request_time; /* When we last looked for a request */
+    uint32_t request; /* Number of the last request that we know */
 } link;
 
 /* A sector of text. */
@@ -56,25 +60,49 @@ void link_init(void)
     timer_set(&uptime_timer, time_now() + time_ms(1000));
 }
 
+/* Finds the device's request in its sector: its number, or 0 if there is
+ * none. */
+static uint32_t parse_request(const char *p, const char **word)
+{
+    const static char name[] = "\nrequest = ";
+    uint32_t nr = 0;
+
+    p += strlen(LINK_MAGIC);
+    if (strncmp(p, name, strlen(name)))
+        return 0;
+    for (p += strlen(name); (*p >= '0') && (*p <= '9'); p++)
+        nr = nr*10 + *p - '0';
+    if (*p++ != ' ')
+        return 0;
+    *word = p;
+    return nr;
+}
+
 /* Call this when a volume is mounted. May be cancelled on disk error. */
 void link_mount(FATFS *fatfs, FIL *fp)
 {
-    char magic[8];
+    char magic[64];
+    const char *word;
+    UINT nr;
     /* Room for the map of a file in one piece, and no more. */
     DWORD cltbl[4] = { ARRAY_SIZE(cltbl) };
 
     link.lba = 0;
     if (F_try_open(fp, LINK_FILE, FA_READ) != FR_OK)
         return;
-    F_read(fp, magic, sizeof(magic), NULL);
+    F_read(fp, magic, sizeof(magic)-1, &nr);
+    magic[nr] = '\0';
     fp->cltbl = cltbl;
-    if (!memcmp(magic, LINK_MAGIC, sizeof(magic))
+    if (!strncmp(magic, LINK_MAGIC, strlen(LINK_MAGIC))
         && (f_size(fp) >= LINK_SECS*512)
         && (f_lseek(fp, CREATE_LINKMAP) == FR_OK)) {
         link.lba = fatfs->database
             + (LBA_t)fatfs->csize * (fp->obj.sclust - 2);
         link.time = time_now() - time_ms(2000);
         link.settings_seq = 0;
+        /* A request from before is not for us. */
+        link.request = parse_request(magic, &word);
+        link.request_time = time_now();
         printk("USB link at %u\n", link.lba);
     }
     fp->cltbl = NULL;
@@ -479,6 +507,7 @@ void link_update(bool_t ejected, uint8_t error)
         out_line_bool("ejected", ejected);
         out_line_num("error", error);
         out_line_num("settings", link.settings_seq);
+        out_line_num("request", link.request);
         out_flush();
     }
 
@@ -488,6 +517,45 @@ void link_update(bool_t ejected, uint8_t error)
 
     memcpy(link.prev, now, sizeof(now));
     link.time = time_now();
+}
+
+/* Call this often, wherever a request can be fulfilled. Looks at the device's
+ * sector four times a second, but never while the host uses the drive. */
+uint8_t link_get_request(bool_t ejected)
+{
+    struct track_info ti;
+    const char *p = (const char *)out.buf, *word;
+    uint32_t nr;
+
+    if (!link.lba || !ff_cfg.usb_link
+        || (time_since(link.request_time) < time_ms(250)))
+        return LINK_none;
+
+    if (!ejected) {
+        floppy_get_track(&ti);
+        if (ti.sel || ti.writing || ti.in_da_mode)
+            return LINK_none;
+    }
+
+    link.request_time = time_now();
+    /* The device changes this sector itself, so the cache is of no use. */
+    if (volume_read_uncached((BYTE *)out.buf, link.lba + LINK_REQUEST_SEC, 1)
+        != RES_OK) {
+        link.lba = 0;
+        return LINK_none;
+    }
+    ((char *)out.buf)[sizeof(out.buf)-1] = '\0';
+
+    nr = strncmp(p, LINK_MAGIC, strlen(LINK_MAGIC))
+        ? 0 : parse_request(p, &word);
+    if (!nr || (nr == link.request))
+        return LINK_none;
+
+    /* Report it at once, together with its effect. */
+    link.request = nr;
+    link.time = time_now() - time_ms(1000);
+    return !strncmp(word, "eject\n", 6) ? LINK_eject
+        : !strncmp(word, "insert\n", 7) ? LINK_insert : LINK_none;
 }
 
 /*

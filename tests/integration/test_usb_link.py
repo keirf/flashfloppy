@@ -1,8 +1,11 @@
 """USB link: status and settings which the firmware reports to a USB device
 that emulates a drive, by writing to USBLINK.SYS (see docs/usb-link.md)."""
 
+import concurrent.futures
 import os
 import re
+import tempfile
+import threading
 import unittest
 
 import ffemu_run as fr
@@ -110,6 +113,56 @@ class UsbLink(fr.Case, unittest.TestCase):
         self.assertEqual(status["ejected"], "yes", r.report())
         r, status, _ = self.link({}, eject + ["key select", "sleep 2500"])
         self.assertEqual(status["ejected"], "no", r.report())
+
+    def requests(self, *requests, selected=False):
+        """The final request and state when the device makes @requests, one
+        every two seconds from the fourth on, while the host has the drive
+        @selected or not. In real time, as the device's writes are not part
+        of the script."""
+        with tempfile.TemporaryDirectory(prefix="ffemu-test-") as tmp:
+            image = os.path.join(tmp, "drive.img")
+            r = fr.run("ffemu", ["save " + image], files={
+                LINK: OFFER, "DISK.ADF": bytes(901120)})
+            self.assertEqual(r.returncode, 0, r.report())
+            with open(image, "rb") as f:
+                at = f.read().index(OFFER[:512])
+
+            def ask(request):
+                with open(image, "r+b") as f:
+                    f.seek(at)
+                    f.write((b"USBLINK2\n" + request).ljust(512, b"\0"))
+
+            timers = [threading.Timer(4 + 2 * i, ask, [request])
+                      for i, request in enumerate(requests)]
+            for t in timers:
+                t.start()
+            # The host selects the drive from the start
+            r = fr.run("ffemu", ([] if selected else ["key sel"]) + [
+                "sleep %u" % (6000 + 2000 * len(requests))],
+                       drive_image=image, clock="host")
+            for t in timers:
+                t.join()
+            self.assertEqual(r.returncode, 0, r.report())
+            status = items(r.files[LINK][512:1024])
+            return status["request"], status["ejected"]
+
+    def test_requests(self):
+        cases = (
+            (("7", "yes"), b"request = 7 eject\n"),
+            (("8", "no"), b"request = 7 eject\n", b"request = 8 insert\n"),
+            (("7", "yes"), b"request = 7 eject\n", b"request = 7 insert\n"),
+            (("4294967295", "no"), b"request = 4294967295 dance\n"),
+            (("0", "no"), b"request = eject\n"))
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            got = [pool.submit(self.requests, *c[1:]) for c in cases]
+            for (want, *requests), g in zip(cases, got):
+                with self.subTest(requests):
+                    self.assertEqual(g.result(), want)
+
+    def test_request_waits(self):
+        """The host is not disturbed while it uses the drive."""
+        self.assertEqual(
+            self.requests(b"request = 7 eject\n", selected=True), ("0", "no"))
 
     def test_off(self):
         """No reports if switched off, or if the device does not ask."""

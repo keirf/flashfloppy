@@ -24,6 +24,8 @@ struct volume_ops {
 bool_t volume_connected(void);
 bool_t volume_readonly(void);
 
+DRESULT volume_read_uncached(BYTE *buff, LBA_t sector, UINT count);
+
 void volume_cache_init(void *start, void *end);
 void volume_cache_destroy(void);
 void volume_cache_metadata_only(FIL *fp);
