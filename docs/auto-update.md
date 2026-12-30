@@ -6,7 +6,10 @@ touch screen with Wi-Fi. Often the Gotek then has no buttons, or is inside of a
 computer. So such a device can offer an update instead.
 
 Ordinary USB drives are not affected. Without a file `AUTOUPDT.CFG` nothing
-changes, and the update with buttons works as before.
+changes, and the update with buttons works as before. Users can turn auto update
+off in `FF.CFG`, together with the [USB link](usb-link.md):
+
+    usb-link = no
 
 ## What the device provides
 
@@ -29,7 +32,7 @@ Then the device disconnects from USB and connects again.
    buttons. The USB connection is reset by this. Progress is on the display of
    the Gotek as with any update.
 3. The new firmware starts. Both files can remain: the versions are now the
-   same.
+   same. The [USB link](usb-link.md) tells the device which version is running.
 
 The device should not offer an update while the host uses the drive.
 

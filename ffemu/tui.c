@@ -3228,7 +3228,7 @@ static const char * const fd_places[] = {
     "oled-contrast", "",
     "hfe-step", "hfe-rpm", "",
     "da-report-version", "",
-    "extend-image"
+    "extend-image", "usb-link"
 };
 
 #define FD_ITEMS 24

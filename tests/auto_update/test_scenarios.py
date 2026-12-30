@@ -40,6 +40,9 @@ check('second update without power-off',
       Gotek('v1', V1, offer('v2'), later=[offer('v2'), offer('v1')]), OLD,
       installs(2))
 
+check('usb-link = no', Gotek('v1', V1, offer('v2'), usb_link=False), OLD,
+      untouched)
+
 # Bad offers
 check('version never matches: no loop',
       Gotek('v1', V1, {**PLAIN, 'AUTOUPDT.CFG': b'v9'}), NEW, installs(1))

@@ -26,6 +26,8 @@ PERIPHERALS = ((0x40000000, 0x40000), (0x50000000, 0x40000),
 SCB_CPUID, CORTEX_M3 = 0xe000ed00, 0x412fc231
 PAGE = 2048
 
+CFG_USB_LINK = 78               # offset in struct ff_cfg
+
 # Offsets in structures of FatFS
 FIL_SIZE, FIL_OBJSIZE = 544, 12
 FILINFO_FNAME = 30
@@ -36,11 +38,11 @@ BUTTON_SELECT = 4
 # Functions which do nothing here
 IGNORED = '''
     stm32_init time_init console_init board_init console_crash_on_input
-    display_init speaker_init floppy_init usbh_msc_init usbh_msc_buffer_set
+    display_init speaker_init floppy_init usbh_msc_buffer_set
     board_get_rotary set_rotary_exti timer_init timer_set banner
     floppy_ribbon_is_reversed fpec_init maybe_show_version check_buttons
     lcd_write lcd_sync lcd_clear lcd_backlight display_setting canary_init
-    canary_check led_7seg_write_string led_7seg_display_setting floppy_cancel
+    canary_check link_init led_7seg_write_string led_7seg_display_setting floppy_cancel
     floppy_arena_teardown
     '''.split()
 
@@ -93,12 +95,13 @@ class Gotek:
     cut_at: lose power in this Flash operation
     read_error_at: this read of a file fails, if it is of the update file
     on_reset: called at each reset
+    usb_link: that option of FF.CFG
     later: files at each new connection of the drive after the first
     """
 
     def __init__(self, boot, main, files, *, drive_ready=1.0, presses=False,
                  held=False, cut_at=None, read_error_at=None, on_reset=None,
-                 later=()):
+                 usb_link=True, later=()):
         self.flash = bytearray(b'\xff' * FLASH_SIZE)
         self.put(FLASH, IMAGES[boot, 'bootloader'].data)
         if main:
@@ -110,6 +113,7 @@ class Gotek:
         self.cut_at = cut_at
         self.read_error_at = read_error_at
         self.on_reset = on_reset
+        self.usb_link = usb_link
         self.later = list(later)
         self.log = []           # resets, and what is on the display
         self.flash_ops = 0
@@ -252,6 +256,13 @@ class Gotek:
         return True
 
     # Functions of the firmware
+
+    def do_usbh_msc_init(self):
+        # The settings have been read by now
+        if 'ff_cfg' in self.image.symbols and not self.usb_link:
+            self.uc.mem_write(self.image.symbols['ff_cfg'] + CFG_USB_LINK,
+                              b'\0')
+        self.ret()
 
     def do_system_reset(self):
         self.log.append('reset')

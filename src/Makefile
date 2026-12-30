@@ -40,7 +40,7 @@ OBJS += main.o
 OBJS += cache.o
 OBJS += fs_hint.o
 
-OBJS-$(shugart) += floppy.o
+OBJS-$(shugart) += floppy.o usb_link.o
 OBJS-$(apple2) += floppy.o
 OBJS-$(quickdisk) += quickdisk.o
 
@@ -62,5 +62,5 @@ util.o: CFLAGS += -fno-tree-loop-distribute-patterns
 ff_cfg_defaults.h: $(ROOT)/examples/FF.CFG
 	$(PYTHON) $(ROOT)/scripts/mk_config.py $< $@
 
-main.o flash_cfg.o: ff_cfg_defaults.h
-main.o flash_cfg.o: CFLAGS += -iquote .
+main.o flash_cfg.o usb_link.o: ff_cfg_defaults.h
+main.o flash_cfg.o usb_link.o: CFLAGS += -iquote .
