@@ -50,6 +50,7 @@ static struct {
     uint8_t hxc_mode:1;
     uint8_t ejected:1;
     uint8_t ima_ej_flag:1; /* "\\EJ" flag in IMAGE_A.CFG? */
+    uint8_t eject_menu:1; /* ejected, and waiting to be re-inserted */
     uint8_t slot_show_ext:1; /* image's extension shown with its name */
     /* FF.CFG values which override HXCSDFE.CFG. */
     uint8_t ffcfg_has_step_volume:1;
@@ -2227,7 +2228,7 @@ static void assert_volume_connected(void)
     if (!volume_connected() || cfg.usb_power_fault)
         F_die(FR_DISK_ERR);
 #if TARGET == TARGET_shugart
-    link_update(cfg.ejected, 0);
+    link_update(cfg.ejected || cfg.eject_menu, 0);
 #endif
 }
 
@@ -2612,6 +2613,7 @@ static uint8_t noinline eject_menu(uint8_t b)
     display_mode = DM_menu;
 
     ima_mark_ejected(TRUE);
+    cfg.eject_menu = TRUE;
 
     sel_max = construct_eject_menu(menu);
 
@@ -2719,6 +2721,7 @@ static uint8_t noinline eject_menu(uint8_t b)
     }
 
 out:
+    cfg.eject_menu = FALSE;
     ima_mark_ejected(FALSE);
     display_mode = DM_normal;
     return b;
@@ -2750,6 +2753,7 @@ static int floppy_main(void *unused)
     /* If any buttons are pressed when USB drive is mounted then we start 
      * in ejected state. */
     cfg.ejected = (buttons != 0);
+    cfg.eject_menu = FALSE;
 
     cfg.sorted = NULL;
     floppy_arena_setup();

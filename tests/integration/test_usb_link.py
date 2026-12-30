@@ -103,6 +103,14 @@ class UsbLink(fr.Case, unittest.TestCase):
         self.assertLessEqual(int(status["report"]), 40)
         self.assertLessEqual(int(status["settings"]), int(status["report"]))
 
+    def test_eject_button(self):
+        """An image ejected with the button is reported, until it is back."""
+        eject = ["sleep 4000", "key select", "sleep 2500"]
+        r, status, _ = self.link({}, eject)
+        self.assertEqual(status["ejected"], "yes", r.report())
+        r, status, _ = self.link({}, eject + ["key select", "sleep 2500"])
+        self.assertEqual(status["ejected"], "no", r.report())
+
     def test_off(self):
         """No reports if switched off, or if the device does not ask."""
         for files in ({"FF.CFG": "usb-link = no\n"},
