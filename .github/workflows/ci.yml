@@ -89,3 +89,22 @@ jobs:
       with:
         name: ffemu-win64-ci-${{ steps.vars.outputs.sha_short }}
         path: _cidist
+
+  auto-update:
+    runs-on: ubuntu-26.04
+    steps:
+
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0 # tests build v3.44 as well
+
+    - name: Dependency packages (apt)
+      run: |
+        sudo apt update
+        sudo apt -y install git gcc-arm-none-eabi python3-pip srecord
+
+    - name: Dependency packages (pip)
+      run: python3 -m pip install --user crcmod intelhex unicorn pyelftools
+
+    - name: Test auto update
+      run: tests/auto_update/run.sh
