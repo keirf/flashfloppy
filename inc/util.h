@@ -202,6 +202,12 @@ extern char _sbss[], _ebss[];
 extern uint32_t _thread_stacktop[], _thread_stackbottom[];
 extern uint32_t _irq_stacktop[], _irq_stackbottom[];
 
+/* Why did we start? */
+extern uint8_t reset_cause;
+#define RESET_power    0
+#define RESET_software 1 /* system_reset() */
+#define RESET_other    2 /* reset pin, watchdog */
+
 /* Default exception handler. */
 void EXC_unused(void);
 

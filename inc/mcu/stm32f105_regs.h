@@ -100,6 +100,10 @@ struct rcc {
 #define RCC_CFGR_SW_PLL      (2u<<0)
 #define RCC_CFGR_SW_MASK     (3u<<0)
 
+#define RCC_CSR_SFTRSTF      (1u<<28)
+#define RCC_CSR_PORRSTF      (1u<<27)
+#define RCC_CSR_RMVF         (1u<<24)
+
 #define RCC_AHBENR_ETHMACRXEN (1u<<16)
 #define RCC_AHBENR_ETHMACTXEN (1u<<15)
 #define RCC_AHBENR_ETHMACEN  (1u<<14)
