@@ -2335,8 +2335,14 @@ static uint8_t menu_wait_button(bool_t twobutton_eject, const char *led_msg)
         /* Bail if USB disconnects. */
         assert_volume_connected();
 #if TARGET == TARGET_shugart
-        if (cfg.eject_menu && (link_get_request(TRUE) == LINK_insert))
-            return 0;
+        if (cfg.eject_menu) {
+            switch (link_get_request(TRUE)) {
+            case LINK_insert:
+                return 0;
+            case LINK_reload:
+                F_die(FR_RELOAD);
+            }
+        }
 #endif
         /* Update the display. */
         delay_ms(1);
@@ -3486,7 +3492,8 @@ int main(void)
         floppy_cancel();
         floppy_arena_teardown();
 
-        handle_errors(fres);
+        if (fres != FR_RELOAD)
+            handle_errors(fres);
     }
 
     return 0;

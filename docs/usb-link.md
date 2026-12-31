@@ -88,6 +88,7 @@ else, or has restarted, or is switched off.
 | `error`         | `0`, or the number of the error that the Gotek displays    |
 | `settings`      | Number of the report that came with the current settings   |
 | `request`       | Number of the last [request](#requests) that FlashFloppy has seen, or `0` |
+| `reload`        | `yes` in the last report before FlashFloppy [reads everything again](#changing-images) |
 
 `selected` and `writing` are samples, taken when the report is made. A short
 access can fall between two reports.
@@ -111,6 +112,7 @@ Example:
     error = 0
     settings = 1
     request = 0
+    reload = no
 
 ### Settings
 
@@ -149,9 +151,29 @@ directly, separated by a newline character, and also ends with one.
 * A status without `request` is from a version which does not know requests.
 * `eject` does the same as the button for it. The user can insert the image
   again with the buttons, or select another one, so the device must keep it
-  available. Before it changes images it must still disconnect.
+  available, until it [changes images](#changing-images).
 * An image which is ejected already remains so. The same goes for `insert`.
   Unknown words are ignored, but their number is reported.
+
+### Changing images
+
+FlashFloppy reads folders, `FF.CFG` and `AUTOUPDT.CFG` only when it mounts the
+volume. So a device must not change them while FlashFloppy uses it. It can
+disconnect, change them, and connect again. Or it stays connected:
+
+1. It requests `eject`, and waits until the status has `ejected = yes`.
+2. It requests `reload`. FlashFloppy fulfils this only while the image is
+   ejected. It writes one more status with the number of the request and
+   `reload = yes`, and then nothing else to the old volume.
+3. When this status is written, the device exchanges the content of the whole
+   volume, before it answers the next read command. That follows at once.
+4. FlashFloppy mounts the volume as if it had just been connected, and inserts
+   an image: the one in `IMAGE_A.CFG`, for example.
+
+The new volume needs its own `USBLINK.SYS`. If there is a request in it already
+then it is ignored, as always. `reload = no` in a status tells that this version
+knows the request. If there is no `reload` at all then the device has to
+disconnect.
 
 
 ## 2. Changing settings: `FF.CFG`

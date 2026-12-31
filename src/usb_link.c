@@ -33,6 +33,7 @@ static struct {
     uint8_t prev[4]; /* What we last reported */
     time_t request_time; /* When we last looked for a request */
     uint32_t request; /* Number of the last request that we know */
+    bool_t reload; /* We are about to mount the volume again */
 } link;
 
 /* A sector of text. */
@@ -88,6 +89,7 @@ void link_mount(FATFS *fatfs, FIL *fp)
     DWORD cltbl[4] = { ARRAY_SIZE(cltbl) };
 
     link.lba = 0;
+    link.reload = FALSE;
     if (F_try_open(fp, LINK_FILE, FA_READ) != FR_OK)
         return;
     F_read(fp, magic, sizeof(magic)-1, &nr);
@@ -508,6 +510,7 @@ void link_update(bool_t ejected, uint8_t error)
         out_line_num("error", error);
         out_line_num("settings", link.settings_seq);
         out_line_num("request", link.request);
+        out_line_bool("reload", link.reload);
         out_flush();
     }
 
@@ -554,6 +557,12 @@ uint8_t link_get_request(bool_t ejected)
     /* Report it at once, together with its effect. */
     link.request = nr;
     link.time = time_now() - time_ms(1000);
+    if (ejected && !strncmp(word, "reload\n", 7)) {
+        /* Tell the device before we go: Then it may change everything. */
+        link.reload = TRUE;
+        link_update(TRUE, 0);
+        return LINK_reload;
+    }
     return !strncmp(word, "eject\n", 6) ? LINK_eject
         : !strncmp(word, "insert\n", 7) ? LINK_insert : LINK_none;
 }

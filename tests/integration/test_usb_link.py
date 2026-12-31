@@ -115,7 +115,8 @@ class UsbLink(fr.Case, unittest.TestCase):
         self.assertEqual(status["ejected"], "no", r.report())
 
     def requests(self, *requests, selected=False):
-        """The final request and state when the device makes @requests, one
+        """The final request and state, and whether the volume was mounted
+        again (then the settings are reported again, too), when the device makes @requests, one
         every two seconds from the fourth on, while the host has the drive
         @selected or not. In real time, as the device's writes are not part
         of the script."""
@@ -144,15 +145,21 @@ class UsbLink(fr.Case, unittest.TestCase):
                 t.join()
             self.assertEqual(r.returncode, 0, r.report())
             status = items(r.files[LINK][512:1024])
-            return status["request"], status["ejected"]
+            self.assertEqual(status["reload"], "no", r.report())
+            return (status["request"], status["ejected"],
+                    status["settings"] != "1")
 
     def test_requests(self):
         cases = (
-            (("7", "yes"), b"request = 7 eject\n"),
-            (("8", "no"), b"request = 7 eject\n", b"request = 8 insert\n"),
-            (("7", "yes"), b"request = 7 eject\n", b"request = 7 insert\n"),
-            (("4294967295", "no"), b"request = 4294967295 dance\n"),
-            (("0", "no"), b"request = eject\n"))
+            (("7", "yes", False), b"request = 7 eject\n"),
+            (("8", "no", False), b"request = 7 eject\n", b"request = 8 insert\n"),
+            (("7", "yes", False), b"request = 7 eject\n", b"request = 7 insert\n"),
+            (("4294967295", "no", False), b"request = 4294967295 dance\n"),
+            (("0", "no", False), b"request = eject\n"),
+            # Still ejected, as the volume says so
+            (("8", "yes", True), b"request = 7 eject\n", b"request = 8 reload\n"),
+            # Only if it is ejected
+            (("7", "no", False), b"request = 7 reload\n"))
         with concurrent.futures.ThreadPoolExecutor() as pool:
             got = [pool.submit(self.requests, *c[1:]) for c in cases]
             for (want, *requests), g in zip(cases, got):
@@ -162,7 +169,8 @@ class UsbLink(fr.Case, unittest.TestCase):
     def test_request_waits(self):
         """The host is not disturbed while it uses the drive."""
         self.assertEqual(
-            self.requests(b"request = 7 eject\n", selected=True), ("0", "no"))
+            self.requests(b"request = 7 eject\n", selected=True),
+            ("0", "no", False))
 
     def test_off(self):
         """No reports if switched off, or if the device does not ask."""

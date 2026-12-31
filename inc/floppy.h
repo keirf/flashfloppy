@@ -321,7 +321,7 @@ void link_init(void);
 void link_mount(FATFS *fatfs, FIL *fp);
 void link_update(bool_t ejected, uint8_t error);
 /* The device's new request, if any, which the caller must fulfil. */
-enum { LINK_none, LINK_eject, LINK_insert };
+enum { LINK_none, LINK_eject, LINK_insert, LINK_reload };
 uint8_t link_get_request(bool_t ejected);
 
 void floppy_set_fintf_mode(void);

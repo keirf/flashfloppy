@@ -304,6 +304,7 @@ typedef enum {
 	FR_BAD_IMAGECFG,		/* (33) Bad IMAGE_A.CFG file */
 	FR_NO_DIRENTS,			/* (34) No valid directory entries */
 	FR_PATH_TOO_DEEP,		/* (35) Folders nested too deeply */
+	FR_RELOAD,				/* (36) No error: the USB device wants us to mount it again */
 } FRESULT;
 
 
