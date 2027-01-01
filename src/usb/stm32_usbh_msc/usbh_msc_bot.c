@@ -73,6 +73,7 @@ void USBH_MSC_HandleBOTXfer (USB_OTG_CORE_HANDLE *pdev ,USBH_HOST *phost)
     uint8_t xferDirection, index;
     static uint32_t remainingDataLength;
     static uint8_t *datapointer , *datapointer_prev;
+    static uint16_t datalen_prev;
     static uint8_t error_direction;
     static struct USB_OTG_BSP_Timer timer;
     USBH_Status status;
@@ -111,7 +112,6 @@ void USBH_MSC_HandleBOTXfer (USB_OTG_CORE_HANDLE *pdev ,USBH_HOST *phost)
                 {
                     remainingDataLength = USBH_MSC_CBWData.field.CBWTransferLength ;
                     datapointer = USBH_MSC_BOTXferParam.pRxTxBuff;
-                    datapointer_prev = datapointer;
 
                     /* If there is Data Transfer Stage */
                     if (xferDirection == USB_D2H)
@@ -245,50 +245,34 @@ void USBH_MSC_HandleBOTXfer (USB_OTG_CORE_HANDLE *pdev ,USBH_HOST *phost)
             {
                 BOTStallErrorCount = 0;
                 USBH_MSC_BOTXferParam.BOTStateBkp = USBH_MSC_BOT_DATAOUT_STATE;
-                if(remainingDataLength > MSC_Machine.MSBulkOutEpSize)
-                {
-                    USBH_BulkSendData (pdev,
-                                       datapointer,
-                                       MSC_Machine.MSBulkOutEpSize ,
-                                       MSC_Machine.hc_num_out);
-                    datapointer_prev = datapointer;
-                    datapointer = datapointer + MSC_Machine.MSBulkOutEpSize;
-
-                    remainingDataLength = remainingDataLength - MSC_Machine.MSBulkOutEpSize;
-                    xfer_error_count=0;
-                }
-                else if ( remainingDataLength == 0)
+                if ( remainingDataLength == 0)
                 {
                     /* If value was 0, and successful transfer, then change the state */
                     USBH_MSC_BOTXferParam.BOTState = USBH_MSC_RECEIVE_CSW_STATE;
                 }
                 else
                 {
+                    /* Remember this packet: We must send it again on NAK */
+                    datapointer_prev = datapointer;
+                    datalen_prev = min_t(uint32_t, remainingDataLength,
+                                         MSC_Machine.MSBulkOutEpSize);
                     USBH_BulkSendData (pdev,
-                                       datapointer,
-                                       remainingDataLength ,
+                                       datapointer_prev,
+                                       datalen_prev,
                                        MSC_Machine.hc_num_out);
 
-                    remainingDataLength = 0; /* Reset this value and keep in same state */
+                    datapointer += datalen_prev;
+                    remainingDataLength -= datalen_prev;
+                    xfer_error_count=0;
                 }
             }
 
             else if(URB_Status == URB_NOTREADY)
             {
-                if(datapointer != datapointer_prev)
-                {
-                    USBH_BulkSendData (pdev,
-                                       (datapointer - MSC_Machine.MSBulkOutEpSize),
-                                       MSC_Machine.MSBulkOutEpSize ,
-                                       MSC_Machine.hc_num_out);
-                }
-                else
-                {
-                    USBH_BulkSendData (pdev,
-                                       datapointer,
-                                       MSC_Machine.MSBulkOutEpSize ,
-                                       MSC_Machine.hc_num_out);
-                }
+                USBH_BulkSendData (pdev,
+                                   datapointer_prev,
+                                   datalen_prev,
+                                   MSC_Machine.hc_num_out);
             }
 
             else if(URB_Status == URB_STALL)
