@@ -191,6 +191,17 @@ extern const char build_time[];
 /* Bootloader mode flag. */
 extern volatile uint32_t _reset_flag;
 #define RESET_FLAG_BOOTLOADER 0xdeadbeefu
+/* Main firmware -> bootloader: Update without waiting for button presses. */
+#define RESET_FLAG_AUTO_UPDATE 0xfeedf00du
+/* Bootloader -> itself: Auto update was tried. Do not try again. */
+#define RESET_FLAG_AUTO_TRIED 0xfeed0badu
+/* Bootloader -> main firmware: RESET_FLAG_AUTO_UPDATE is supported. */
+#define RESET_FLAG_AUTO_READY 0xfeed600du
+
+/* A USB host device (rather than a plain USB drive) can offer an update by
+ * placing this file in the root folder, beside the update file. It contains
+ * the version string of the offered firmware. */
+#define AUTO_UPDATE_FILE "AUTOUPDT.CFG"
 
 /* Text/data/BSS address ranges. */
 extern char _stext[], _etext[];
@@ -201,6 +212,12 @@ extern char _sbss[], _ebss[];
 /* Stacks. */
 extern uint32_t _thread_stacktop[], _thread_stackbottom[];
 extern uint32_t _irq_stacktop[], _irq_stackbottom[];
+
+/* Why did we start? */
+extern uint8_t reset_cause;
+#define RESET_power    0
+#define RESET_software 1 /* system_reset() */
+#define RESET_other    2 /* reset pin, watchdog */
 
 /* Default exception handler. */
 void EXC_unused(void);

@@ -89,6 +89,11 @@ read_tail:
     return res;
 }
 
+DRESULT volume_read_uncached(BYTE *buff, LBA_t sector, UINT count)
+{
+    return vol_ops->read(0, buff, sector, count);
+}
+
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
 {
     DRESULT res = vol_ops->write(pdrv, buff, sector, count);

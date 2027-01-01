@@ -75,11 +75,18 @@ static void canary_check(void)
     ASSERT(_thread_stackbottom[0] == 0xdeadbeef);
 }
 
+/* Update without button presses? Only if asked to by the main firmware, or if
+ * there is no main firmware (eg. a previous update was interrupted). In either
+ * case AUTO_UPDATE_FILE must exist, and we try only once. */
+static bool_t auto_update, auto_tried;
+
 #define MAIN_FW_KEY 0x39b5ba2c
 static void reset_to_main_fw(void) __attribute__((noreturn));
 static void reset_to_main_fw(void)
 {
     *(volatile uint32_t *)_ebss = MAIN_FW_KEY;
+    if (auto_tried)
+        _reset_flag = RESET_FLAG_AUTO_TRIED;
     cpu_sync();
     system_reset();
 }
@@ -118,9 +125,11 @@ static bool_t fw_update_requested(void)
 
     /* Check-and-clear a magic value poked into SRAM1 by the main firmware. */
     requested |= (_reset_flag == RESET_FLAG_BOOTLOADER);
+    auto_update = (_reset_flag == RESET_FLAG_AUTO_UPDATE);
+    auto_tried = (_reset_flag == RESET_FLAG_AUTO_TRIED);
     _reset_flag = 0;
 
-    return requested;
+    return requested || auto_update;
 }
 
 static void erase_old_firmware(void)
@@ -184,7 +193,7 @@ static uint16_t file_crc(FIL *fp, UINT off, UINT sz)
 
 static enum fail_code erase_and_program(FIL *fp, UINT off, UINT sz)
 {
-    uint32_t p;
+    uint32_t p, first_word;
     uint16_t footer[2];
     UINT todo, nr;
 
@@ -214,11 +223,13 @@ static enum fail_code erase_and_program(FIL *fp, UINT off, UINT sz)
     erase_old_firmware();
     old_firmware_erased = TRUE;
 
-    /* Program the new firmware. */
+    /* Program the new firmware. The first word is written last: Until then the 
+     * firmware is seen as erased, so we never run a partial update. */
     msg_display("PRG");
     F_lseek(fp, off);
-    p = FIRMWARE_START;
-    for (todo = sz; todo != 0; todo -= nr) {
+    F_read(fp, &first_word, sizeof(first_word), NULL);
+    p = FIRMWARE_START + sizeof(first_word);
+    for (todo = sz - sizeof(first_word); todo != 0; todo -= nr) {
         nr = min_t(UINT, sizeof(buf), todo);
         F_read(fp, buf, nr, NULL);
         fpec_write(buf, nr, p);
@@ -228,6 +239,7 @@ static enum fail_code erase_and_program(FIL *fp, UINT off, UINT sz)
         }
         p += nr;
     }
+    fpec_write(&first_word, sizeof(first_word), FIRMWARE_START);
 
     /* Verify the new firmware (CRC-CCITT). */
     if (crc16_ccitt((void *)FIRMWARE_START, sz, 0xffff) != 0) {
@@ -375,11 +387,46 @@ static void wait_buttons(uint8_t level)
     } while (x != 0xffff);
 }
 
+static int check_auto_update_file(void *unused)
+{
+    static FIL file;
+    if (F_try_open(&file, AUTO_UPDATE_FILE, FA_READ) != FR_OK)
+        return 0;
+    F_close(&file);
+    auto_tried = TRUE;
+    return 0;
+}
+
+/* Is an auto update on offer? Otherwise the user must press buttons. */
+static bool_t auto_update_offered(bool_t main_fw_exists)
+{
+    time_t t = time_now();
+
+    while (f_mount(&fatfs, "", 1) != FR_OK) {
+        usbh_msc_process();
+        canary_check();
+        if (buttons_pressed())
+            return FALSE;
+        if (main_fw_exists && (time_since(t) > time_ms(30000)))
+            break;
+    }
+
+    F_call_cancellable(check_auto_update_file, NULL);
+    if (!auto_tried && main_fw_exists) {
+        /* Nothing on offer after all: Carry on with existing firmware. */
+        auto_tried = TRUE;
+        display_setting(FALSE);
+        reset_to_main_fw();
+    }
+
+    return auto_tried;
+}
+
 int main(void)
 {
     char msg[20];
     FRESULT fres;
-    bool_t update_requested;
+    bool_t update_requested, main_fw_exists;
 
     /* Relocate DATA. Initialise BSS. */
     if (&_sdat[0] != &_ldat[0])
@@ -387,17 +434,21 @@ int main(void)
     memset(_sbss, 0, _ebss-_sbss);
 
     update_requested = fw_update_requested();
+    /* The first word is programmed last, and its upper half last of all. */
+    main_fw_exists = (*(uint16_t *)(FIRMWARE_START + 2) != 0xffff);
 
     if (main_fw_requested() && !update_requested) {
         /* Check for, and jump to, the main firmware. */
         uint32_t sp = *(uint32_t *)FIRMWARE_START;
         uint32_t pc = *(uint32_t *)(FIRMWARE_START + 4);
-        if (sp != ~0u) { /* only if firmware is apparently not erased */
+        if (main_fw_exists) { /* only if firmware is apparently not erased */
+            _reset_flag = auto_tried ? 0 : RESET_FLAG_AUTO_READY;
             asm volatile (
                 "mov sp,%0 ; blx %1"
                 :: "r" (sp), "r" (pc));
         }
         update_requested = TRUE;
+        auto_update = !auto_tried;
     }
 
     /*
@@ -440,11 +491,16 @@ int main(void)
     usbh_msc_init();
     usbh_msc_buffer_set(USBH_Cfg_Rx_Buffer);
 
-    /* Wait for buttons to be pressed. */
-    wait_buttons(LOW);
+    if (auto_update)
+        auto_update = auto_update_offered(main_fw_exists);
 
-    /* Wait for buttons to be released. */
-    wait_buttons(HIGH);
+    if (!auto_update) {
+        /* Wait for buttons to be pressed. */
+        wait_buttons(LOW);
+
+        /* Wait for buttons to be released. */
+        wait_buttons(HIGH);
+    }
 
     if (display_type == DT_LCD_OLED)
         lcd_write(0, 1, -1, "     [   ]");
@@ -487,7 +543,10 @@ int main(void)
             erase_old_firmware();
 
         /* Wait for buttons to be pressed, so user sees error message. */
-        wait_buttons(LOW);
+        if (auto_update)
+            delay_ms(5000);
+        else
+            wait_buttons(LOW);
 
     } else {
 
@@ -500,6 +559,8 @@ int main(void)
     display_setting(FALSE);
 
     /* All done. Reset. */
+    if (auto_update)
+        _reset_flag = RESET_FLAG_AUTO_TRIED;
     system_reset();
 
     return 0;

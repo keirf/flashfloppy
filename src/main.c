@@ -50,6 +50,7 @@ static struct {
     uint8_t hxc_mode:1;
     uint8_t ejected:1;
     uint8_t ima_ej_flag:1; /* "\\EJ" flag in IMAGE_A.CFG? */
+    uint8_t eject_menu:1; /* ejected, and waiting to be re-inserted */
     uint8_t slot_show_ext:1; /* image's extension shown with its name */
     /* FF.CFG values which override HXCSDFE.CFG. */
     uint8_t ffcfg_has_step_volume:1;
@@ -986,6 +987,12 @@ static char *next_item(char *p, char sep)
     return p;
 }
 
+const char ff_cfg_opts[] =
+#define x(n,o,v) #n "\0"
+#include "ff_cfg_defaults.h"
+#undef x
+    ;
+
 static bool_t read_ff_cfg(struct ff_cfg *new)
 {
     enum {
@@ -994,12 +1001,6 @@ static bool_t read_ff_cfg(struct ff_cfg *new)
 #undef x
         FFCFG_nr
     };
-
-    const static char ff_cfg_opts[] =
-#define x(n,o,v) #n "\0"
-#include "ff_cfg_defaults.h"
-#undef x
-        ;
 
     FRESULT fr;
     int option;
@@ -1355,6 +1356,10 @@ static bool_t read_ff_cfg(struct ff_cfg *new)
 
         case FFCFG_extend_image:
             new->extend_image = yes;
+            break;
+
+        case FFCFG_usb_link:
+            new->usb_link = yes;
             break;
 
         }
@@ -2222,6 +2227,9 @@ static void assert_volume_connected(void)
 {
     if (!volume_connected() || cfg.usb_power_fault)
         F_die(FR_DISK_ERR);
+#if TARGET == TARGET_shugart
+    link_update(cfg.ejected || cfg.eject_menu, 0);
+#endif
 }
 
 static int run_floppy(void *_b)
@@ -2250,6 +2258,13 @@ static int run_floppy(void *_b)
         }
         canary_check();
         assert_volume_connected();
+#if TARGET == TARGET_shugart
+        if (link_get_request(FALSE) == LINK_eject) {
+            /* As if the button was pressed. */
+            *pb = B_SELECT;
+            break;
+        }
+#endif
         t_prev = t_now;
     }
 
@@ -2319,6 +2334,16 @@ static uint8_t menu_wait_button(bool_t twobutton_eject, const char *led_msg)
     while ((b = buttons) == 0) {
         /* Bail if USB disconnects. */
         assert_volume_connected();
+#if TARGET == TARGET_shugart
+        if (cfg.eject_menu) {
+            switch (link_get_request(TRUE)) {
+            case LINK_insert:
+                return 0;
+            case LINK_reload:
+                F_die(FR_RELOAD);
+            }
+        }
+#endif
         /* Update the display. */
         delay_ms(1);
         switch (display_type) {
@@ -2605,6 +2630,7 @@ static uint8_t noinline eject_menu(uint8_t b)
     display_mode = DM_menu;
 
     ima_mark_ejected(TRUE);
+    cfg.eject_menu = TRUE;
 
     sel_max = construct_eject_menu(menu);
 
@@ -2649,6 +2675,8 @@ static uint8_t noinline eject_menu(uint8_t b)
 
         /* Wait for any button to be pressed. */
         b = menu_wait_button(twobutton_eject, "EJE");
+        if (b == 0) /* re-insert requested via USB */
+            goto out;
 
         if (b & B_LEFT)
             sel--;
@@ -2712,6 +2740,7 @@ static uint8_t noinline eject_menu(uint8_t b)
     }
 
 out:
+    cfg.eject_menu = FALSE;
     ima_mark_ejected(FALSE);
     display_mode = DM_normal;
     return b;
@@ -2743,6 +2772,7 @@ static int floppy_main(void *unused)
     /* If any buttons are pressed when USB drive is mounted then we start 
      * in ejected state. */
     cfg.ejected = (buttons != 0);
+    cfg.eject_menu = FALSE;
 
     cfg.sorted = NULL;
     floppy_arena_setup();
@@ -3267,6 +3297,16 @@ static void maybe_show_version(void)
     banner();
 }
 
+uint8_t reset_cause;
+
+static void get_reset_cause(void)
+{
+    uint32_t csr = rcc->csr;
+    reset_cause = (csr & RCC_CSR_PORRSTF) ? RESET_power
+        : (csr & RCC_CSR_SFTRSTF) ? RESET_software : RESET_other;
+    rcc->csr = csr | RCC_CSR_RMVF; /* clear for next time */
+}
+
 static void handle_errors(FRESULT fres)
 {
     char msg[17];
@@ -3278,6 +3318,9 @@ static void handle_errors(FRESULT fres)
     } else if (volume_connected() && (fres != FR_OK)) {
         printk("**Error %u %s\n", fres, fresult_hint(fres));
         error_text(msg, sizeof(msg), fres);
+#if TARGET == TARGET_shugart
+        link_update(FALSE, fres);
+#endif
     } else {
         /* No error. Do nothing. */
         return;
@@ -3308,6 +3351,54 @@ static void handle_errors(FRESULT fres)
         system_reset();
 }
 
+/* Did the bootloader tell us that it supports auto update? It does not do so 
+ * right after an auto update, so that we can never end up in an update loop. */
+static bool_t auto_update_ready;
+
+#if TARGET == TARGET_shugart
+static int check_link(void *unused)
+{
+    arena_init();
+    fs = arena_alloc(sizeof(*fs));
+    link_mount(&fatfs, &fs->file);
+    return 0;
+}
+#endif
+
+/* Has an attached USB host device offered us a different firmware version? */
+static int check_auto_update(void *unused)
+{
+    char ver[16];
+    UINT nr;
+
+    arena_init();
+    fs = arena_alloc(sizeof(*fs));
+
+    if (F_try_open(&fs->file, AUTO_UPDATE_FILE, FA_READ) != FR_OK)
+        return 0;
+    F_read(&fs->file, ver, sizeof(ver)-1, &nr);
+    F_close(&fs->file);
+
+    /* Strip trailing whitespace and line endings. */
+    while ((nr != 0) && (ver[nr-1] <= ' '))
+        nr--;
+    ver[nr] = '\0';
+
+    if (nr == 0)
+        return 0;
+
+    if (!strcmp(ver, fw_ver)) {
+        /* Any update has succeeded. So we may take another one, later. */
+        auto_update_ready = TRUE;
+    } else if (auto_update_ready) {
+        printk("Auto update: %s -> %s\n", fw_ver, ver);
+        _reset_flag = RESET_FLAG_AUTO_UPDATE;
+        system_reset();
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     static const char * const board_name[] = {
@@ -3323,13 +3414,20 @@ int main(void)
         memcpy(_sdat, _ldat, _edat-_sdat);
     memset(_sbss, 0, _ebss-_sbss);
 
+    auto_update_ready = (_reset_flag == RESET_FLAG_AUTO_READY);
+    _reset_flag = 0;
+
     canary_init();
     stm32_init();
     time_init();
     console_init();
     board_init();
     console_crash_on_input();
-    delay_ms(200); /* 5v settle */
+    get_reset_cause();
+    /* 5v settle. Already done if we reset ourselves: Be quick then, as we do
+     * not answer the host in the meantime. */
+    if (reset_cause != RESET_software)
+        delay_ms(200);
 
     printk("\n** FlashFloppy %s\n", fw_ver);
     printk("** Keir Fraser <keir.xen@gmail.com>\n");
@@ -3343,6 +3441,9 @@ int main(void)
     flash_ff_cfg_read();
 
     floppy_init();
+#if TARGET == TARGET_shugart
+    link_init();
+#endif
 
     display_init();
 
@@ -3380,12 +3481,19 @@ int main(void)
         }
         usbh_msc_buffer_set((void *)0xdeadbeef);
 
+        if (ff_cfg.usb_link)
+            F_call_cancellable(check_auto_update, NULL);
+#if TARGET == TARGET_shugart
+        F_call_cancellable(check_link, NULL);
+#endif
+
         fres = F_call_cancellable(floppy_main, NULL);
         osd_buttons_tx = 0;
         floppy_cancel();
         floppy_arena_teardown();
 
-        handle_errors(fres);
+        if (fres != FR_RELOAD)
+            handle_errors(fres);
     }
 
     return 0;

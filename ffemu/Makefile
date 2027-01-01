@@ -40,7 +40,7 @@ FW_SRCS := main.c config.c fs.c fs_hint.c volume.c cache.c crc.c string.c util.c
 FW_SRCS += time.c timer.c build_info.c spi.c sd_spi.c
 FW_SRCS += fatfs/ff.c fatfs/ffunicode.c
 FW_SRCS += display/display.c display/lcd_stm32f105.c display/led_7seg.c
-FW_SRCS += gotek/board.c gotek/speaker.c floppy.c
+FW_SRCS += gotek/board.c gotek/speaker.c floppy.c usb_link.c
 FW_SRCS += image/image.c image/adf.c image/dsk.c image/hfe.c image/img.c
 FW_SRCS += image/da.c image/dummy.c image/mfm.c image/apple2.c
 EMU_FW_SRCS := hw.c stubs.c at32f435.c
@@ -109,7 +109,8 @@ $(OUT)/ff_cfg_defaults.h: $(ROOT)/examples/FF.CFG $(ROOT)/scripts/mk_config.py
 	@mkdir -p $(dir $@)
 	$(Q)$(PYTHON) $(ROOT)/scripts/mk_config.py $< $@
 
-$(OUT)/fw/main.o $(OUT)/emu/stubs.o: $(OUT)/ff_cfg_defaults.h
+$(OUT)/fw/main.o $(OUT)/fw/usb_link.o $(OUT)/emu/stubs.o: \
+    $(OUT)/ff_cfg_defaults.h
 
 # The firmware's example FF.CFG, which documents every option, built in for
 # writing FF.CFG from the flash memory.
