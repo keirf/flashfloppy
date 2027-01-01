@@ -498,6 +498,8 @@ void link_update(bool_t ejected, uint8_t error)
         out_line_num("report", ++link.seq);
         out_line("version", fw_ver);
         out_line("mcu", (MCU == MCU_stm32f105) ? "stm32f105" : "at32f435");
+        out_line("chip", (MCU == MCU_at32f435) ? "AT32F435"
+                 : is_artery_mcu ? "AT32F415" : "STM32F105");
         out_line_num("uptime", uptime);
         out_line("reset", (reset_cause == RESET_power) ? "power"
                  : (reset_cause == RESET_software) ? "software" : "other");

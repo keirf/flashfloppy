@@ -77,6 +77,7 @@ else, or has restarted, or is switched off.
 | `report`        | Number of this report. Counts from 1 when FlashFloppy starts |
 | `version`       | Version of FlashFloppy                                     |
 | `mcu`           | `stm32f105` (also for AT32F415) or `at32f435`: which firmware the Gotek needs |
+| `chip`          | The chip itself: `STM32F105`, `AT32F415` or `AT32F435` |
 | `uptime`        | Seconds since FlashFloppy started                          |
 | `reset`         | Why it started: `power`, `software` or `other` (reset pin) |
 | `track`         | Current track, from 0                                      |
@@ -101,6 +102,7 @@ Example:
     report = 42
     version = 3.44
     mcu = stm32f105
+    chip = AT32F415
     uptime = 40
     reset = power
     track = 0

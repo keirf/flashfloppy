@@ -97,6 +97,7 @@ class UsbLink(fr.Case, unittest.TestCase):
         r, status, _ = self.link({"DISK2.ADF": bytes(901120)})
         self.assertEqual(status["version"], fr.version("ffemu"))
         self.assertEqual(status["mcu"], "stm32f105")
+        self.assertEqual(status["chip"], "AT32F415")
         self.assertEqual(status["error"], "0")
         self.assertEqual(status["ejected"], "no")
         self.assertEqual(status["writing"], "no")
